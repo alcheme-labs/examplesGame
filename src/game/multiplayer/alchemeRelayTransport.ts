@@ -28,6 +28,10 @@ export interface AlchemeRelayTransportOptions {
   appRoomClaim?: AlchemeClaimResolver<AlchemeRoomClaimInput>;
   pollIntervalMs?: number;
   now?: () => number;
+  communicationSession?: {
+    roomKey: string;
+    communicationAccessToken: string;
+  };
 }
 
 export function createAlchemeRelayTransport(options: AlchemeRelayTransportOptions): CoopTransport {
@@ -109,7 +113,7 @@ export function createAlchemeRelayTransport(options: AlchemeRelayTransportOption
           externalRoomId: options.externalRoomId,
           walletPubkey: options.wallet.publicKey
         };
-        const joined = await chatClient.joinExternalRoom({
+        const joined = options.communicationSession ? null : await chatClient.joinExternalRoom({
           externalAppId: options.externalAppId,
           roomType: options.roomType,
           externalRoomId: options.externalRoomId,
@@ -139,7 +143,10 @@ export function createAlchemeRelayTransport(options: AlchemeRelayTransportOption
             channel: "relay"
           }
         });
-        roomKey = joined.room.roomKey as string;
+        roomKey = options.communicationSession?.roomKey ?? joined?.room.roomKey as string;
+        if (options.communicationSession) {
+          chatClient.setCommunicationSession(roomKey, options.communicationSession.communicationAccessToken);
+        }
         const ackNonce = `ack-${now()}-${Math.random().toString(36).slice(2, 8)}`;
         await chatClient.sendRoomMessage(roomKey, {
           text: "Last Ignition relay ack",

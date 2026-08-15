@@ -155,6 +155,10 @@ describe("alcheme voice room adapter", () => {
         }
       ]
     });
+    expect((connection as any).communicationSession).toEqual({
+      roomKey: ROOM_KEY,
+      communicationAccessToken: "comm-token"
+    });
     expect(connection.dataChannel).toBe(providerConnection.dataChannel);
 
     await connection.setMuted(true);

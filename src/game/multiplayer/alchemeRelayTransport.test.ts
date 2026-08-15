@@ -73,7 +73,8 @@ function createFetchHarness(input: {
 
 function createTransport(
   fetchImpl: typeof fetch,
-  appRoomClaim?: Parameters<typeof createAlchemeRelayTransport>[0]["appRoomClaim"]
+  appRoomClaim?: Parameters<typeof createAlchemeRelayTransport>[0]["appRoomClaim"],
+  communicationSession?: Parameters<typeof createAlchemeRelayTransport>[0]["communicationSession"]
 ) {
   return createAlchemeRelayTransport({
     apiBaseUrl: "https://api.example.test/api/v1",
@@ -86,6 +87,7 @@ function createTransport(
     },
     fetch: fetchImpl,
     appRoomClaim,
+    communicationSession,
     pollIntervalMs: 0,
     now: () => 1000
   });
@@ -149,6 +151,20 @@ describe("Alcheme relay transport", () => {
       walletPubkey: "wallet-111",
       appRoomClaim: claims[1]
     });
+  });
+
+  it("reuses the voice room communication session without another wallet session bootstrap", async () => {
+    const { fetchImpl, calls } = createFetchHarness();
+    const transport = createTransport(fetchImpl, undefined, {
+      roomKey: ROOM_KEY,
+      communicationAccessToken: "voice-comm-token"
+    });
+
+    await transport.connect("coop:room-relay");
+
+    expect(transport.status).toBe("connected");
+    expect(calls.some((call) => call.url.endsWith("/communication/sessions"))).toBe(false);
+    expect(calls.some((call) => call.url.endsWith("/communication/rooms/resolve"))).toBe(false);
   });
 
   it("marks connect failed when relay ack cannot be read", async () => {

@@ -420,8 +420,10 @@ function assertAppAndRoomType(config: ReturnType<typeof normalizeOptions>, appId
 
 function readExternalRoomIdFromRoomKey(roomKey: string, config: ReturnType<typeof normalizeOptions>) {
   const prefix = `external:${config.externalAppId}:${config.roomType}:`;
-  const rawRoomId = roomKey.startsWith(prefix) ? roomKey.slice(prefix.length) : roomKey.split(":").at(-1);
-  return normalizeRequiredRoomId(rawRoomId);
+  if (!roomKey.startsWith(prefix)) {
+    throw httpError(403, "external_room_scope_mismatch", "Room key does not belong to this game server.");
+  }
+  return normalizeRequiredRoomId(roomKey.slice(prefix.length));
 }
 
 function readAllowedCircleId(config: ReturnType<typeof normalizeOptions>, value: unknown) {

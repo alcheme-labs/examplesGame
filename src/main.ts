@@ -6,6 +6,14 @@ import {
   type CommunityKnowledgeContext
 } from "./game/alcheme/communityClient";
 import { createBrowserPlayerSessionClient } from "./game/alcheme/playerSession";
+import {
+  PHANTOM_WALLET_INSTALL_URL,
+  buildPhantomMobileBrowseUrl,
+  getBrowserAlchemeWallet,
+  resetBrowserAlchemeWallet,
+  shortenWalletAddress,
+  watchPhantomWalletLifecycle
+} from "./game/alcheme/browserWallet";
 import { detectLocale } from "./game/i18n";
 import { getCoopEnabledStages } from "./game/model/campaign";
 import { createAlchemeRoomDirectory } from "./game/rooms/alchemeRoomDirectory";
@@ -19,7 +27,7 @@ import {
 } from "./game/rooms/localRoomDirectory";
 import type { GameRoomRecord, RoomDirectory } from "./game/rooms/roomTypes";
 import { createServerRoomDirectory } from "./game/rooms/serverRoomDirectory";
-import { createBrowserAlchemeDevWallet, readAlchemeVoiceConfigFromBrowser } from "./game/voice/alchemeVoiceRoomAdapter";
+import { readAlchemeVoiceConfigFromBrowser } from "./game/voice/alchemeVoiceRoomAdapter";
 import "./styles.css";
 
 const root = document.querySelector<HTMLDivElement>("#app");
@@ -90,7 +98,13 @@ const LANDING_COPY = {
       sending: "sending",
       notReady: "not ready",
       failed: "failed",
-      messages: "messages"
+      messages: "messages",
+      contribute: "Allow this room session's messages to be nominated to the linked Circle",
+      contributionHint: "Optional. One wallet signature at room entry; declining does not disable chat.",
+      submitDraft: "Nominate selected messages",
+      selected: "selected",
+      submitted: "Messages sent to Circle review",
+      selectMessage: "Select message from"
     },
     room: {
       label: "Co-op Room",
@@ -228,7 +242,13 @@ const LANDING_COPY = {
       sending: "发送中",
       notReady: "未就绪",
       failed: "失败",
-      messages: "条消息"
+      messages: "条消息",
+      contribute: "允许本次房间 Session 的消息被提名到绑定圈层",
+      contributionHint: "可选。进入房间时签名一次；不同意仍可正常聊天。",
+      submitDraft: "提名所选消息",
+      selected: "条已选",
+      submitted: "消息已提交到圈层审核",
+      selectMessage: "选择消息，作者"
     },
     room: {
       label: "协作房间",
@@ -319,6 +339,8 @@ type AlchemeChatSummary = {
   roomKey?: string | null;
   messageCount: number;
   messages: Array<{
+    envelopeId: string;
+    senderPubkey: string;
     senderHandle: string | null;
     text: string;
     isLocal: boolean;
@@ -413,6 +435,8 @@ type OrbitalFoundryBridge = {
   leaveCoopRoom(): Promise<void>;
   sendAlchemeChatMessage(text: string): Promise<void>;
   refreshAlchemeChat(): Promise<void>;
+  submitAlchemeChatMessages(envelopeIds: string[]): Promise<Array<{ sourceMaterialId: number }>>;
+  connectAlchemeWallet(): Promise<void>;
 };
 
 declare global {
@@ -447,7 +471,7 @@ interface RunExperienceDetail {
 let browserRuntimeConfig: BrowserRuntimeConfig | null = null;
 let acceptedCommunityKnowledge: AcceptedCommunityKnowledge[] = [];
 let acceptedCommunityContext: CommunityKnowledgeContext | null = null;
-let browserWalletPromise: ReturnType<typeof createBrowserAlchemeDevWallet> | null = null;
+let browserWalletPromise: ReturnType<typeof getBrowserAlchemeWallet> | null = null;
 let browserPlayerSessionPromise: Promise<ReturnType<typeof createBrowserPlayerSessionClient>> | null = null;
 let browserCommunityClientPromise: Promise<ReturnType<typeof createBrowserCommunityClient>> | null = null;
 let communityRefreshPromise: Promise<CommunityKnowledgeContext> | null = null;
@@ -545,6 +569,21 @@ root.innerHTML = `
           <output id="room-lobby-status">${copy.room.bridgeLoading}</output>
         </div>
         <div class="room-lobby-controls">
+          <div class="wallet-identity-card" id="wallet-identity-card">
+            <div>
+              <span id="wallet-identity-label">${activeLocale === "zh" ? "玩家钱包" : "Player wallet"}</span>
+              <strong id="wallet-identity-value">${activeLocale === "zh" ? "未连接" : "Not connected"}</strong>
+            </div>
+            <button type="button" id="wallet-connect-button">${activeLocale === "zh" ? "连接 Phantom" : "Connect Phantom"}</button>
+            <a id="wallet-install-link" href="${PHANTOM_WALLET_INSTALL_URL}" target="_blank" rel="noreferrer">${activeLocale === "zh" ? "手机打开 / 安装" : "Open / install on mobile"}</a>
+          </div>
+          <label class="discussion-consent-card" for="discussion-contribution-consent">
+            <input id="discussion-contribution-consent" type="checkbox" />
+            <span>
+              <strong>${copy.chat.contribute}</strong>
+              <small>${copy.chat.contributionHint}</small>
+            </span>
+          </label>
           <button type="button" id="room-solo-button">${copy.room.solo}</button>
           <button type="button" id="room-create-button">${copy.room.create}</button>
           <label class="room-code-field" id="room-code-field">
@@ -610,6 +649,10 @@ root.innerHTML = `
           <output id="alcheme-chat-status">idle</output>
         </div>
         <div class="alcheme-chat-log" id="alcheme-chat-log" aria-live="polite"></div>
+        <div class="alcheme-chat-draft" id="alcheme-chat-draft" hidden>
+          <div id="alcheme-chat-draft-contributors"></div>
+          <button type="button" id="alcheme-chat-submit-selection">${copy.chat.submitDraft}</button>
+        </div>
         <div class="alcheme-chat-compose">
           <input
             id="alcheme-chat-input"
@@ -749,6 +792,7 @@ setupHomeMenu();
 setupRoomLobbyPanel();
 setupMobilePickerSheet();
 setupMobileControls();
+setupBrowserWalletIdentity();
 setupAlchemeChatPanel();
 setupCommunityScreen();
 setupRunExperienceAction();
@@ -803,6 +847,59 @@ function setLocalStorageValue(key: string, value: string) {
   } catch {
     // Runtime configuration remains available in memory if storage is blocked.
   }
+}
+
+function setupBrowserWalletIdentity() {
+  const connectButton = document.querySelector<HTMLButtonElement>("#wallet-connect-button");
+  const identity = document.querySelector<HTMLElement>("#wallet-identity-value");
+  const installLink = document.querySelector<HTMLAnchorElement>("#wallet-install-link");
+  const consent = document.querySelector<HTMLInputElement>("#discussion-contribution-consent");
+  if (!connectButton || !identity || !installLink || !consent) {
+    return;
+  }
+
+  const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  if (isMobile) {
+    installLink.href = buildPhantomMobileBrowseUrl();
+  }
+  consent.checked = getLocalStorageValue("last-ignition.discussionContribution") === "enabled";
+  consent.addEventListener("change", () => {
+    setLocalStorageValue("last-ignition.discussionContribution", consent.checked ? "enabled" : "disabled");
+  });
+
+  connectButton.addEventListener("click", () => {
+    connectButton.disabled = true;
+    identity.textContent = activeLocale === "zh" ? "连接中…" : "Connecting…";
+    void getBrowserWallet()
+      .then(async (wallet) => {
+        await getBrowserPlayerSessionClient().then((session) => session.ensureSession());
+        await window.__orbitalFoundry?.connectAlchemeWallet();
+        identity.textContent = shortenWalletAddress(wallet.publicKey);
+        connectButton.textContent = activeLocale === "zh" ? "已连接" : "Connected";
+      })
+      .catch((error) => {
+        identity.textContent = error instanceof Error ? error.message : "Wallet connection failed";
+        connectButton.disabled = false;
+      });
+  });
+
+  watchPhantomWalletLifecycle(() => {
+    browserPlayerSessionPromise?.then((session) => session.clearSession()).catch(() => undefined);
+    resetBrowserAlchemeWallet();
+    browserWalletPromise = null;
+    browserPlayerSessionPromise = null;
+    browserCommunityClientPromise = null;
+    window.location.reload();
+  });
+
+  void getBrowserAlchemeWallet({ onlyIfTrusted: true })
+    .then((wallet) => {
+      browserWalletPromise = Promise.resolve(wallet);
+      identity.textContent = shortenWalletAddress(wallet.publicKey);
+      connectButton.textContent = activeLocale === "zh" ? "已连接" : "Connected";
+      connectButton.disabled = true;
+    })
+    .catch(() => undefined);
 }
 
 function setupHomeMenu() {
@@ -1099,6 +1196,8 @@ function setupRoomLobbyPanel() {
     setRoomButtonsDisabled(true);
     roomStatus.value = copy.room.connecting;
     try {
+      await getBrowserWallet();
+      await window.__orbitalFoundry.connectAlchemeWallet();
       await ensureRoomDirectoryReady();
       await registerGameServerRoom({
         role,
@@ -1544,7 +1643,7 @@ async function loadBrowserRuntimeConfig(): Promise<BrowserRuntimeConfig | null> 
 }
 
 function getBrowserWallet() {
-  browserWalletPromise ??= createBrowserAlchemeDevWallet();
+  browserWalletPromise ??= getBrowserAlchemeWallet();
   return browserWalletPromise;
 }
 
@@ -1844,8 +1943,11 @@ function setupAlchemeChatPanel() {
   const submitButton = document.querySelector<HTMLButtonElement>("#alcheme-chat-form button[type='submit']");
   const status = document.querySelector<HTMLOutputElement>("#alcheme-chat-status");
   const log = document.querySelector<HTMLDivElement>("#alcheme-chat-log");
+  const draft = document.querySelector<HTMLDivElement>("#alcheme-chat-draft");
+  const contributors = document.querySelector<HTMLDivElement>("#alcheme-chat-draft-contributors");
+  const submitSelection = document.querySelector<HTMLButtonElement>("#alcheme-chat-submit-selection");
 
-  if (!form || !input || !submitButton || !status || !log) {
+  if (!form || !input || !submitButton || !status || !log || !draft || !contributors || !submitSelection) {
     return;
   }
 
@@ -1854,6 +1956,11 @@ function setupAlchemeChatPanel() {
   const chatSubmitButton = submitButton;
   const chatStatus = status;
   const chatLog = log;
+  const chatDraft = draft;
+  const chatDraftContributors = contributors;
+  const chatSubmitSelection = submitSelection;
+  const selectedEnvelopeIds = new Set<string>();
+  let chatNotice: string | null = null;
 
   chatForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -1864,10 +1971,50 @@ function setupAlchemeChatPanel() {
     }
 
     chatInput.value = "";
+    chatNotice = null;
     chatStatus.value = copy.chat.sending;
     void window.__orbitalFoundry.sendAlchemeChatMessage(text).then(renderChatPanel).catch((error) => {
       chatStatus.value = error instanceof Error ? error.message : "send failed";
     });
+  });
+
+  chatLog.addEventListener("change", (event) => {
+    const checkbox = event.target as HTMLInputElement | null;
+    const envelopeId = checkbox?.dataset.envelopeId;
+    if (!checkbox || checkbox.type !== "checkbox" || !envelopeId) {
+      return;
+    }
+    if (checkbox.checked) {
+      selectedEnvelopeIds.add(envelopeId);
+    } else {
+      selectedEnvelopeIds.delete(envelopeId);
+    }
+    chatNotice = null;
+    renderDraftPreview(window.__orbitalFoundry?.getSnapshot().chat?.messages ?? []);
+  });
+
+  chatSubmitSelection.addEventListener("click", () => {
+    const envelopeIds = Array.from(selectedEnvelopeIds);
+    if (!envelopeIds.length || !window.__orbitalFoundry) {
+      return;
+    }
+    chatSubmitSelection.disabled = true;
+    void window.__orbitalFoundry.submitAlchemeChatMessages(envelopeIds)
+      .then(() => {
+        selectedEnvelopeIds.clear();
+        chatNotice = copy.chat.submitted;
+        renderChatPanel();
+      })
+      .catch((error) => {
+        const candidate = error as { envelopeId?: string; message?: string } | null;
+        chatNotice = candidate?.envelopeId
+          ? `${candidate.message ?? "submission failed"} (${candidate.envelopeId})`
+          : candidate?.message ?? "submission failed";
+        renderChatPanel();
+      })
+      .finally(() => {
+        chatSubmitSelection.disabled = false;
+      });
   });
 
   window.setInterval(() => {
@@ -1900,27 +2047,58 @@ function setupAlchemeChatPanel() {
       return;
     }
 
-    chatStatus.value = chat.error
+    chatStatus.value = chatNotice ?? (chat.error
       ? `${copy.chat.failed}: ${chat.error}`
-      : `${localizeStatus(chat.status)} • ${chat.messageCount} ${copy.chat.messages}`;
+      : `${localizeStatus(chat.status)} • ${chat.messageCount} ${copy.chat.messages}`);
     chatLog.innerHTML =
       chat.messages.length > 0
         ? chat.messages
             .map(
               (message) => `
-                <p class="alcheme-chat-message ${message.isLocal ? "is-local" : ""}">
-                  <strong>${escapeHtml(message.senderHandle ?? (message.isLocal ? "K-27" : "Relay"))}</strong>
-                  <span>${escapeHtml(message.text)}</span>
-                </p>
+                <label class="alcheme-chat-message ${message.isLocal ? "is-local" : ""}">
+                  <input type="checkbox" data-envelope-id="${escapeHtml(message.envelopeId)}" ${selectedEnvelopeIds.has(message.envelopeId) ? "checked" : ""} aria-label="${escapeHtml(`${copy.chat.selectMessage} ${message.senderHandle ?? shortenWalletAddress(message.senderPubkey)}`)}" />
+                  <span>
+                    <strong>${escapeHtml(message.senderHandle ?? (message.isLocal ? "K-27" : shortenWalletAddress(message.senderPubkey)))}</strong>
+                    <small>${escapeHtml(shortenWalletAddress(message.senderPubkey))}</small>
+                    <span>${escapeHtml(message.text)}</span>
+                  </span>
+                </label>
               `
             )
             .join("")
         : `<p class="alcheme-chat-empty">${copy.chat.empty}</p>`;
+    renderDraftPreview(chat.messages);
+  }
+
+  function renderDraftPreview(messages: Array<{ envelopeId: string; senderPubkey: string; senderHandle: string | null; text: string }>) {
+    const visible = new Map(messages.map((message) => [message.envelopeId, message]));
+    for (const envelopeId of selectedEnvelopeIds) {
+      if (!visible.has(envelopeId)) {
+        selectedEnvelopeIds.delete(envelopeId);
+      }
+    }
+    const selected = Array.from(selectedEnvelopeIds).map((id) => visible.get(id)).filter(Boolean) as typeof messages;
+    chatDraft.hidden = selected.length === 0;
+    chatSubmitSelection.disabled = selected.length === 0;
+    const grouped = new Map<string, typeof selected>();
+    for (const message of selected) {
+      const list = grouped.get(message.senderPubkey) ?? [];
+      list.push(message);
+      grouped.set(message.senderPubkey, list);
+    }
+    chatDraftContributors.innerHTML = Array.from(grouped.entries()).map(([wallet, items]) => `
+      <section class="alcheme-chat-contributor">
+        <strong>${escapeHtml(items[0]?.senderHandle ?? shortenWalletAddress(wallet))}</strong>
+        <small>${escapeHtml(shortenWalletAddress(wallet))}</small>
+        ${items.map((item) => `<p>${escapeHtml(item.text)}</p>`).join("")}
+      </section>
+    `).join("");
+    chatSubmitSelection.textContent = `${copy.chat.submitDraft} · ${selected.length} ${copy.chat.selected}`;
   }
 }
 
 function isChatPanelEnabled() {
-  return getSearchParam("chat") === "1" || getLocalStorageValue("last-ignition.chatUi") === "enabled";
+  return true;
 }
 
 function syncLocaleFromGame() {

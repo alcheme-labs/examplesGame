@@ -131,7 +131,11 @@ import {
   type DemoCoopPlayer,
   type DemoCoopState
 } from "../multiplayer/demoCoopState";
-import { createBrowserAlchemeRoomClaimProvider } from "../alcheme/browserClaims";
+import {
+  createBrowserAlchemeRoomClaimProvider,
+  createBrowserAlchemeSourceSubmissionClaimProvider
+} from "../alcheme/browserClaims";
+import { getBrowserAlchemeWallet } from "../alcheme/browserWallet";
 import { createBroadcastChannelTransport } from "../multiplayer/broadcastChannelTransport";
 import { createAlchemeRelayTransport } from "../multiplayer/alchemeRelayTransport";
 import { COOP_INPUT_HZ, COOP_SNAPSHOT_HZ } from "../multiplayer/coopConfig";
@@ -184,7 +188,6 @@ import {
 } from "../chat/alchemeTextRoomAdapter";
 import {
   createAlchemeVoiceRoomAdapter,
-  createBrowserAlchemeDevWallet,
   createLocalAlchemeVoiceProviderClient,
   readAlchemeVoiceConfigFromBrowser,
   type AlchemeVoiceProviderMode,
@@ -203,6 +206,20 @@ const ARENA: ArenaBounds = {
 };
 
 const SLOT_RADIUS = 96;
+
+function isDiscussionContributionAuthorized() {
+  try {
+    return window.localStorage.getItem("last-ignition.discussionContribution") === "enabled";
+  } catch {
+    return false;
+  }
+}
+
+function readCommunicationSession(connection: VoiceRoomConnection | null) {
+  return (connection as (VoiceRoomConnection & {
+    communicationSession?: { roomKey: string; communicationAccessToken: string };
+  }) | null)?.communicationSession;
+}
 const SLOT_COUNT = 6;
 const PROJECTILE_RADIUS = 5;
 const PROJECTILE_LIFETIME = 1.2;
@@ -4571,6 +4588,8 @@ export class GameScene extends Phaser.Scene {
         __debugBreakCoopDataChannelPublish: () => boolean;
         sendAlchemeChatMessage: (text: string) => Promise<void>;
         refreshAlchemeChat: () => Promise<void>;
+        submitAlchemeChatMessages: (envelopeIds: string[]) => Promise<Array<{ sourceMaterialId: number }>>;
+        connectAlchemeWallet: () => Promise<void>;
         useMockVoice: () => Promise<void>;
         toggleVoiceMute: () => Promise<void>;
         setRemoteVoiceSpeaking: (isSpeaking: boolean) => Promise<void>;
@@ -4690,6 +4709,8 @@ export class GameScene extends Phaser.Scene {
       __debugAddRemotePlayer: (player) => this.debugAddRemotePlayer(player),
       sendAlchemeChatMessage: (text: string) => this.sendAlchemeChatMessage(text),
       refreshAlchemeChat: () => this.refreshAlchemeChat(),
+      submitAlchemeChatMessages: (envelopeIds: string[]) => this.submitAlchemeChatMessages(envelopeIds),
+      connectAlchemeWallet: () => this.connectAlchemeWallet(),
       useMockVoice: () => this.useMockVoiceAdapter(),
       toggleVoiceMute: () => this.toggleDemoVoiceMute(),
       setRemoteVoiceSpeaking: (isSpeaking: boolean) => this.setDemoRemoteSpeaking(isSpeaking),
@@ -5572,16 +5593,19 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
-    await this.enableAlchemeVoiceAdapter(config);
+    await this.enableAlchemeVoiceAdapter(config, { onlyIfTrusted: true });
   }
 
-  private async enableAlchemeVoiceAdapter(config: Partial<Pick<AlchemeVoiceRoomAdapterOptions, "apiBaseUrl" | "externalAppId" | "roomType" | "parentCircleId">> & { providerMode?: AlchemeVoiceProviderMode; appRoomClaimEndpoint?: string } = {}) {
+  private async enableAlchemeVoiceAdapter(
+    config: Partial<Pick<AlchemeVoiceRoomAdapterOptions, "apiBaseUrl" | "externalAppId" | "roomType" | "parentCircleId">> & { providerMode?: AlchemeVoiceProviderMode; appRoomClaimEndpoint?: string } = {},
+    walletOptions: { onlyIfTrusted?: boolean } = {}
+  ) {
     if (this.voiceConnection) {
       await this.leaveDemoVoiceRoom();
     }
 
     try {
-      const wallet = await createBrowserAlchemeDevWallet();
+      const wallet = await getBrowserAlchemeWallet(walletOptions);
       const apiBaseUrl = config.apiBaseUrl ?? "http://127.0.0.1:4000/api/v1";
       const externalAppId = config.externalAppId ?? "last-ignition";
       const roomType = config.roomType ?? "party";
@@ -5589,12 +5613,21 @@ export class GameScene extends Phaser.Scene {
       const appRoomClaim = config.appRoomClaimEndpoint
         ? createBrowserAlchemeRoomClaimProvider(config.appRoomClaimEndpoint)
         : undefined;
+      const sourceSubmissionClaim = createBrowserAlchemeSourceSubmissionClaimProvider("/api/alcheme-source-submission-claim");
+      const contributionGrant = () => isDiscussionContributionAuthorized() && config.parentCircleId
+        ? {
+            externalAppId,
+            circleId: config.parentCircleId,
+            grantExpiresAt: new Date(Date.now() + 7_140_000).toISOString()
+          }
+        : undefined;
       this.voiceAdapter = createAlchemeVoiceRoomAdapter({
         apiBaseUrl,
         externalAppId,
         roomType,
         parentCircleId: config.parentCircleId,
         appRoomClaim,
+        contributionGrant,
         wallet,
         providerClient: providerMode === "stub"
           ? createLocalAlchemeVoiceProviderClient(wallet)
@@ -5606,6 +5639,8 @@ export class GameScene extends Phaser.Scene {
         roomType,
         parentCircleId: config.parentCircleId,
         appRoomClaim,
+        contributionGrant,
+        sourceSubmissionClaim,
         wallet
       });
       this.alchemeTextConnection = null;
@@ -5624,6 +5659,15 @@ export class GameScene extends Phaser.Scene {
     } finally {
       this.updateVoiceHud();
     }
+  }
+
+  private async connectAlchemeWallet() {
+    const config = readAlchemeVoiceConfigFromBrowser();
+    if (!config) {
+      throw new Error("Alcheme multiplayer is not configured.");
+    }
+    await getBrowserAlchemeWallet();
+    await this.enableAlchemeVoiceAdapter(config);
   }
 
   private async useMockVoiceAdapter() {
@@ -5667,7 +5711,7 @@ export class GameScene extends Phaser.Scene {
       return null;
     }
 
-    const wallet = await createBrowserAlchemeDevWallet();
+    const wallet = await getBrowserAlchemeWallet();
     const appRoomClaim = config.appRoomClaimEndpoint
       ? createBrowserAlchemeRoomClaimProvider(config.appRoomClaimEndpoint)
       : undefined;
@@ -5678,7 +5722,8 @@ export class GameScene extends Phaser.Scene {
       parentCircleId: config.parentCircleId,
       appRoomClaim,
       externalRoomId: this.getDemoVoiceRoomId(),
-      wallet
+      wallet,
+      communicationSession: readCommunicationSession(this.voiceConnection)
     });
   }
 
@@ -6800,7 +6845,8 @@ export class GameScene extends Phaser.Scene {
     try {
       this.alchemeTextConnection = await this.alchemeTextAdapter.joinRoom({
         roomId,
-        displayName: "K-27"
+        displayName: "K-27",
+        communicationSession: readCommunicationSession(this.voiceConnection)
       });
       this.alchemeTextSnapshot = this.alchemeTextConnection.getSnapshot();
     } catch (error) {
@@ -6857,6 +6903,13 @@ export class GameScene extends Phaser.Scene {
     } finally {
       this.alchemeTextActionPending = false;
     }
+  }
+
+  private async submitAlchemeChatMessages(envelopeIds: string[]) {
+    if (!this.alchemeTextConnection) {
+      throw new Error("Alcheme discussion room is not connected.");
+    }
+    return this.alchemeTextConnection.submitSelectedMessages(envelopeIds);
   }
 
   private getDemoCoopSummary() {

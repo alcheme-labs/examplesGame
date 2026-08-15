@@ -1,7 +1,13 @@
 import {
   createAlchemeGameChatClient,
+  type CommunicationContributionGrantInput,
   type WalletSigner
 } from "@alcheme/sdk/runtime/communication";
+import {
+  submitCommunicationMessagesAsSourceMaterials,
+  type ExternalProgramSourceMaterialSubmission,
+  type ExternalProgramSourceMaterialSubmissionResult
+} from "@alcheme/sdk/runtime/source-materials";
 
 export interface AlchemeTextRoomAdapterOptions {
   apiBaseUrl: string;
@@ -12,6 +18,10 @@ export interface AlchemeTextRoomAdapterOptions {
   ttlSec?: number;
   parentCircleId?: number;
   appRoomClaim?: AlchemeAppRoomClaim | ((input: AlchemeRoomClaimInput) => Promise<AlchemeAppRoomClaim>);
+  contributionGrant?: () => CommunicationContributionGrantInput | undefined;
+  sourceSubmissionClaim?: (
+    input: Omit<ExternalProgramSourceMaterialSubmission, "sourceSubmissionClaim">
+  ) => Promise<AlchemeAppRoomClaim>;
 }
 
 export interface AlchemeAppRoomClaim {
@@ -53,6 +63,12 @@ export interface AlchemeTextRoomConnection {
   getSnapshot(): AlchemeTextRoomSnapshot;
   refresh(): Promise<AlchemeTextRoomSnapshot>;
   sendText(text: string): Promise<AlchemeTextRoomSnapshot>;
+  submitSelectedMessages(envelopeIds: string[]): Promise<ExternalProgramSourceMaterialSubmissionResult[]>;
+}
+
+export interface AlchemeCommunicationSessionAccess {
+  roomKey: string;
+  communicationAccessToken: string;
 }
 
 export function createAlchemeTextRoomAdapter(options: AlchemeTextRoomAdapterOptions) {
@@ -65,48 +81,71 @@ export function createAlchemeTextRoomAdapter(options: AlchemeTextRoomAdapterOpti
   });
 
   return {
-    async joinRoom(input: { roomId: string; displayName: string }): Promise<AlchemeTextRoomConnection> {
+    async joinRoom(input: {
+      roomId: string;
+      displayName: string;
+      communicationSession?: AlchemeCommunicationSessionAccess;
+    }): Promise<AlchemeTextRoomConnection> {
       const claimInput = {
         externalAppId: options.externalAppId,
         roomType: options.roomType,
         externalRoomId: input.roomId,
         walletPubkey: options.wallet.publicKey
       };
-      const joined = await chatClient.joinExternalRoom({
-        externalAppId: options.externalAppId,
-        roomType: options.roomType,
-        externalRoomId: input.roomId,
-        parentCircleId: options.parentCircleId,
-        ttlSec,
-        walletPubkey: options.wallet.publicKey,
-        appRoomClaim: options.appRoomClaim
-          ? async () => {
-              if (typeof options.appRoomClaim !== "function") {
-                throw new Error("app_room_claim_factory_required");
-              }
-              const claim = await resolveAppRoomClaim(options.appRoomClaim, claimInput);
-              if (!claim?.payload || !claim.signature) {
-                throw new Error("app_room_claim_factory_returned_empty");
-              }
-              return claim;
-            }
-          : undefined,
-        sessionTtlSec: ttlSec,
-        sessionClientMeta: {
-          client: "last-ignition",
-          externalRoomId: input.roomId,
-          displayName: input.displayName,
-          channel: "text"
-        }
-      });
+      const session = input.communicationSession ?? await joinWithNewSession();
+      chatClient.setCommunicationSession(session.roomKey, session.communicationAccessToken);
 
       return AlchemeTextRoomConnectionImpl.create({
         roomId: input.roomId,
-        roomKey: joined.room.roomKey,
+        roomKey: session.roomKey,
         displayName: input.displayName,
         walletPubkey: options.wallet.publicKey,
-        chatClient
+        chatClient,
+        sourceMaterialOptions: options.parentCircleId && options.sourceSubmissionClaim
+          ? {
+              apiBaseUrl,
+              appId: options.externalAppId,
+              circleId: options.parentCircleId,
+              buildClaim: options.sourceSubmissionClaim,
+              fetch: options.fetch
+            }
+          : undefined
       });
+
+      async function joinWithNewSession(): Promise<AlchemeCommunicationSessionAccess> {
+        const joined = await chatClient.joinExternalRoom({
+          externalAppId: options.externalAppId,
+          roomType: options.roomType,
+          externalRoomId: input.roomId,
+          parentCircleId: options.parentCircleId,
+          ttlSec,
+          walletPubkey: options.wallet.publicKey,
+          appRoomClaim: options.appRoomClaim
+            ? async () => {
+                if (typeof options.appRoomClaim !== "function") {
+                  throw new Error("app_room_claim_factory_required");
+                }
+                const claim = await resolveAppRoomClaim(options.appRoomClaim, claimInput);
+                if (!claim?.payload || !claim.signature) {
+                  throw new Error("app_room_claim_factory_returned_empty");
+                }
+                return claim;
+              }
+            : undefined,
+          sessionTtlSec: ttlSec,
+          sessionClientMeta: {
+            client: "last-ignition",
+            externalRoomId: input.roomId,
+            displayName: input.displayName,
+            channel: "text"
+          },
+          contributionGrant: options.contributionGrant?.()
+        });
+        return {
+          roomKey: joined.room.roomKey,
+          communicationAccessToken: joined.communicationAccessToken
+        };
+      }
     }
   };
 }
@@ -125,6 +164,13 @@ class AlchemeTextRoomConnectionImpl implements AlchemeTextRoomConnection {
       displayName: string;
       walletPubkey: string;
       chatClient: ReturnType<typeof createAlchemeGameChatClient>;
+      sourceMaterialOptions?: {
+        apiBaseUrl: string;
+        appId: string;
+        circleId: number;
+        buildClaim: AlchemeTextRoomAdapterOptions["sourceSubmissionClaim"];
+        fetch?: typeof fetch;
+      };
     }
   ) {
     this.roomId = input.roomId;
@@ -137,6 +183,13 @@ class AlchemeTextRoomConnectionImpl implements AlchemeTextRoomConnection {
     displayName: string;
     walletPubkey: string;
     chatClient: ReturnType<typeof createAlchemeGameChatClient>;
+    sourceMaterialOptions?: {
+      apiBaseUrl: string;
+      appId: string;
+      circleId: number;
+      buildClaim: AlchemeTextRoomAdapterOptions["sourceSubmissionClaim"];
+      fetch?: typeof fetch;
+    };
   }) {
     const connection = new AlchemeTextRoomConnectionImpl(input);
     await connection.refresh();
@@ -190,6 +243,44 @@ class AlchemeTextRoomConnectionImpl implements AlchemeTextRoomConnection {
       this.error = error instanceof Error ? error.message : "Alcheme text send failed";
     }
     return this.getSnapshot();
+  }
+
+  async submitSelectedMessages(envelopeIds: string[]) {
+    const source = this.input.sourceMaterialOptions;
+    const buildClaim = source?.buildClaim;
+    if (!source || !buildClaim) {
+      throw new Error("alcheme_source_submission_unavailable");
+    }
+    const messages = new Map(this.messages.map((message) => [message.envelopeId, message]));
+    return submitCommunicationMessagesAsSourceMaterials({
+      apiBaseUrl: source.apiBaseUrl,
+      appId: source.appId,
+      envelopeIds,
+      buildRequest: async (envelopeId) => {
+        const message = messages.get(envelopeId);
+        if (!message) {
+          throw Object.assign(new Error(`Selected message is no longer visible: ${envelopeId}`), {
+            code: "selected_message_not_visible",
+            envelopeId
+          });
+        }
+        const request = {
+          roomKey: this.roomKey,
+          originType: "communication_message" as const,
+          originRef: envelopeId,
+          targetCircleId: source.circleId,
+          summaryText: message.text.replace(/\s+/g, " ").trim().slice(0, 280),
+          evidencePrivacyClass: "circle_only" as const,
+          requestedLifecycleStatus: "submitted" as const,
+          submittedByPubkey: this.input.walletPubkey
+        };
+        return {
+          ...request,
+          sourceSubmissionClaim: await buildClaim(request)
+        };
+      },
+      fetch: source.fetch
+    });
   }
 }
 

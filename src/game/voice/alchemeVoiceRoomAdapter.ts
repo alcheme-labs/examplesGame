@@ -1,4 +1,8 @@
-import { createAlchemeGameChatClient, type WalletSigner } from "@alcheme/sdk/runtime/communication";
+import {
+  createAlchemeGameChatClient,
+  type CommunicationContributionGrantInput,
+  type WalletSigner
+} from "@alcheme/sdk/runtime/communication";
 import {
   createAlchemeVoiceClient,
   type AlchemeVoiceConnection as SdkAlchemeVoiceConnection,
@@ -61,6 +65,7 @@ export interface AlchemeVoiceRoomAdapterOptions {
   ttlSec?: number;
   parentCircleId?: number;
   appRoomClaim?: AlchemeAppRoomClaim | ((input: AlchemeRoomClaimInput) => Promise<AlchemeAppRoomClaim>);
+  contributionGrant?: () => CommunicationContributionGrantInput | undefined;
 }
 
 export interface AlchemeRoomClaimInput {
@@ -127,7 +132,8 @@ export function createAlchemeVoiceRoomAdapter(options: AlchemeVoiceRoomAdapterOp
           client: "last-ignition",
           externalRoomId: input.roomId,
           displayName: input.displayName
-        }
+        },
+        contributionGrant: options.contributionGrant?.()
       });
       voiceClient.setCommunicationSession(joined.room.roomKey, joined.communicationAccessToken);
       const sdkVoiceConnection = await voiceClient.joinVoice(joined.room.roomKey, {
@@ -297,6 +303,7 @@ class AlchemeVoiceRoomConnection implements VoiceRoomConnection {
   readonly provider: VoiceProviderKind;
   readonly roomId: string;
   readonly dataChannel?: VoiceDataChannel;
+  readonly communicationSession: { roomKey: string; communicationAccessToken: string };
   private status: VoiceRoomStatus = "connected";
   private readonly listeners = new Set<VoiceRoomListener>();
 
@@ -316,6 +323,10 @@ class AlchemeVoiceRoomConnection implements VoiceRoomConnection {
   ) {
     this.provider = input.provider;
     this.roomId = input.roomId;
+    this.communicationSession = {
+      roomKey: input.roomKey,
+      communicationAccessToken: input.communicationAccessToken
+    };
     this.dataChannel = readVoiceDataChannel(input.sdkVoiceConnection) ?? readVoiceDataChannel(input.providerConnection);
   }
 

@@ -638,6 +638,94 @@ canvas {
   line-height: 1.4;
 }
 
+.alcheme-chat-message {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.55rem;
+  align-items: start;
+  cursor: pointer;
+}
+
+.alcheme-chat-message > span {
+  display: grid;
+  gap: 0.18rem;
+}
+
+.alcheme-chat-message small,
+.alcheme-chat-contributor small {
+  color: rgba(229, 237, 255, 0.58);
+  font-size: 0.68rem;
+}
+
+.alcheme-chat-draft {
+  display: grid;
+  gap: 0.65rem;
+  padding: 0.7rem;
+  border: 1px solid rgba(108, 209, 255, 0.3);
+  border-radius: 0.75rem;
+  background: rgba(9, 23, 42, 0.86);
+}
+
+.alcheme-chat-draft[hidden] {
+  display: none;
+}
+
+.alcheme-chat-contributor {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.alcheme-chat-contributor p {
+  margin: 0.15rem 0 0;
+  color: rgba(241, 246, 255, 0.86);
+}
+
+.wallet-identity-card,
+.discussion-consent-card {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid rgba(117, 206, 255, 0.28);
+  border-radius: 0.8rem;
+  background: rgba(8, 20, 37, 0.78);
+}
+
+.wallet-identity-card > div,
+.discussion-consent-card > span {
+  display: grid;
+  gap: 0.2rem;
+  flex: 1;
+}
+
+.wallet-identity-card span,
+.discussion-consent-card small {
+  color: rgba(229, 237, 255, 0.64);
+  font-size: 0.72rem;
+}
+
+.wallet-identity-card a {
+  color: #87dfff;
+  font-size: 0.72rem;
+}
+
+.discussion-consent-card {
+  align-items: flex-start;
+  cursor: pointer;
+}
+
+.discussion-consent-card input {
+  margin-top: 0.2rem;
+}
+
+.multiplayer-prep-screen .wallet-identity-card {
+  grid-column: 1 / 4;
+}
+
+.multiplayer-prep-screen .discussion-consent-card {
+  grid-column: 4 / -1;
+}
+
 .alcheme-chat-message strong {
   color: var(--warning);
   margin-right: 8px;
@@ -1800,6 +1888,63 @@ body {
 }
 
 @media (max-width: 920px) {
+  .multiplayer-prep-screen .wallet-identity-card,
+  .multiplayer-prep-screen .discussion-consent-card {
+    grid-column: auto;
+    min-width: 0;
+    min-height: 48px;
+    padding: 6px 8px;
+    gap: 6px;
+  }
+
+  .multiplayer-prep-screen .wallet-identity-card > div {
+    min-width: 0;
+  }
+
+  .multiplayer-prep-screen .wallet-identity-card span,
+  .multiplayer-prep-screen .wallet-identity-card a,
+  .multiplayer-prep-screen .discussion-consent-card small,
+  .multiplayer-prep-screen .room-search-field small {
+    display: none;
+  }
+
+  .multiplayer-prep-screen .room-code-hint {
+    display: block;
+    overflow: hidden;
+    max-height: 0.85rem;
+    font-size: 0.62rem;
+    line-height: 0.85rem;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .multiplayer-prep-screen .wallet-identity-card strong,
+  .multiplayer-prep-screen .discussion-consent-card strong {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 0.72rem;
+    line-height: 1.2;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .multiplayer-prep-screen .wallet-identity-card button {
+    min-height: 34px;
+    padding: 0 8px;
+    font-size: 0.72rem;
+  }
+
+  .multiplayer-prep-screen .room-knowledge-record {
+    padding: 8px 10px;
+  }
+
+  .multiplayer-prep-screen .room-knowledge-record span {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+  }
+
   .community-screen {
     gap: 12px;
     padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));

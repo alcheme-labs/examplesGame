@@ -76,12 +76,23 @@ describe("alcheme text room adapter", () => {
           }
         }, 201);
       }
+      if (url.endsWith("/external-apps/last-ignition/source-materials")) {
+        return jsonResponse({ ok: true, sourceMaterialId: 91, lifecycleStatus: "submitted", circleId: 130 }, 201);
+      }
       return jsonResponse({ error: "unexpected_route" }, 404);
     });
+    const sourceSubmissionClaim = vi.fn(async () => ({ payload: "source-claim", signature: "source-signature" }));
     const adapter = createAlchemeTextRoomAdapter({
       apiBaseUrl: "https://api.example.test/api/v1",
       externalAppId: "last-ignition",
       roomType: "party",
+      parentCircleId: 130,
+      contributionGrant: () => ({
+        externalAppId: "last-ignition",
+        circleId: 130,
+        grantExpiresAt: "2026-05-15T18:00:00.000Z"
+      }),
+      sourceSubmissionClaim,
       wallet: {
         publicKey: "wallet-111",
         signMessage: vi.fn(async () => new Uint8Array([1, 2, 3]))
@@ -121,5 +132,22 @@ describe("alcheme text room adapter", () => {
       senderHandle: "K-27",
       senderPubkey: "wallet-111"
     });
+
+    const sessionCall = calls.find((call) => call.url.endsWith("/communication/sessions"));
+    expect(JSON.parse(String(sessionCall?.init.body))).toMatchObject({
+      contributionGrant: {
+        externalAppId: "last-ignition",
+        circleId: 130
+      }
+    });
+
+    await expect(connection.submitSelectedMessages(["message-1"])).resolves.toMatchObject([
+      { sourceMaterialId: 91 }
+    ]);
+    expect(sourceSubmissionClaim).toHaveBeenCalledWith(expect.objectContaining({
+      originType: "communication_message",
+      originRef: "message-1",
+      submittedByPubkey: "wallet-111"
+    }));
   });
 });

@@ -215,6 +215,16 @@ describe("thin app server", () => {
       evidencePrivacyClass: "circle_only",
       submittedByPubkey: "wallet-host"
     });
+    const wrongRoomScope = await requestJson(server, "/api/alcheme-source-submission-claim", {
+      appId: "last-ignition",
+      roomKey: "external:other-app:party:room-alpha",
+      originType: "communication_message",
+      originRef: "envelope-other-app",
+      targetCircleId: 130,
+      summaryText: "Must not be signed.",
+      evidencePrivacyClass: "circle_only",
+      submittedByPubkey: "wallet-host"
+    });
 
     expect(source.response.status).toBe(200);
     expect(sourcePayload).toMatchObject({
@@ -238,6 +248,8 @@ describe("thin app server", () => {
     });
     expect(invalidCircle.response.status).toBe(403);
     expect(invalidCircle.json.error).toBe("circle_not_allowed");
+    expect(wrongRoomScope.response.status).toBe(403);
+    expect(wrongRoomScope.json.error).toBe("external_room_scope_mismatch");
   });
 
   it("signs knowledgeContextClaim only for allowed Circle and room member", async () => {
