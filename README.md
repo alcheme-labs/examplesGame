@@ -57,6 +57,35 @@ its target Primary Circle:
 - `ALCHEME_SERVER_PRIVATE_KEY_PKCS8_BASE64`
 - `GAME_PUBLIC_ORIGIN`
 
+The Demo production route is intentionally fixed at
+`ALCHEME_API_BASE_URL=http://127.0.0.1:4320/api/v1`. Docker Compose owns that
+loopback port directly; do not copy a `172.16.0.0/12` container address into a
+host Nginx file.
+
+Before a new sandbox registration, create a manifest containing the public key
+derived by `npm run alcheme:keygen`, then generate the short-lived proof that the
+Game server holds the matching private key:
+
+```bash
+npm run alcheme:proof -- --manifest ./registration-manifest.json
+```
+
+The output contains only a public key, fingerprint, manifest hash, and signed
+proof. Paste its `serverKeyProof` into the Developer Portal; never copy the
+private key. Existing registrations can be attested without changing their key:
+
+```bash
+npm run alcheme:attest
+```
+
+The release and monitoring gate performs a real signed Knowledge Context read,
+checks Circle binding `247` (or the configured Primary Circle), verifies the
+registered key fingerprint, and requires the `PRIVATE_SIDECAR` response header:
+
+```bash
+npm run alcheme:readiness
+```
+
 Production startup rejects ephemeral signing. Community and run-experience
 submissions remain Circle-only candidates until an operator accepts them; only
 Knowledge Context entries with `canDisplay=true` are shown to players.
@@ -77,9 +106,13 @@ available from the in-game mobile lobby; no manually shared URL is required.
 
 ```bash
 npm test
+npm run test:release
 npx tsc --noEmit
 npm run build
 ```
+
+Demo server releases use the single rollback-capable entrypoint documented in
+[`docs/operations/demo-release.md`](docs/operations/demo-release.md).
 
 With the preview server running, the focused browser suites under `tests/web`
 exercise mobile, room, co-op, relay, and Alcheme integration flows.

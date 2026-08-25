@@ -1,0 +1,17 @@
+[Unit]
+Description=Last Ignition Alcheme signed readiness probe
+After=network-online.target last-ignition-game.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=lastignition
+Group=lastignition
+WorkingDirectory=/opt/last-ignition-game/current
+EnvironmentFile=/etc/last-ignition-game/game.env
+ExecStart=/opt/nodejs/node-v22.23.1-linux-x64/bin/node /opt/last-ignition-game/current/scripts/verify-alcheme-demo-readiness.mjs
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+SyslogIdentifier=last-ignition-alcheme-readiness

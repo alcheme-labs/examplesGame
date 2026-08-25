@@ -20,6 +20,10 @@
     "preview": "node --env-file-if-exists=.env.local dist-server/entry.js",
     "preview:static": "vite preview",
     "alcheme:keygen": "node scripts/generate-alcheme-server-key.mjs",
+    "alcheme:proof": "node --env-file-if-exists=.env.local scripts/generate-alcheme-server-proof.mjs",
+    "alcheme:attest": "node --env-file-if-exists=.env.local scripts/generate-alcheme-server-proof.mjs --attest",
+    "alcheme:readiness": "node --env-file-if-exists=.env.local scripts/verify-alcheme-demo-readiness.mjs",
+    "test:release": "vitest run scripts/alcheme-demo-lib.test.mjs scripts/release-demo-rollback.test.mjs",
     "test": "vitest run",
     "test:alcheme:local": "node tests/web/alcheme_local_integration.mjs"
   },
