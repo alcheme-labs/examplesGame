@@ -290,4 +290,33 @@ describe("thin app server", () => {
     expect(outsider.response.status).toBe(403);
     expect(outsider.json.error).toBe("room_membership_required");
   });
+
+  it("signs only the dedicated public-community knowledge claim without a wallet", async () => {
+    const { server } = createServer();
+
+    const publicKnowledge = await requestJson(server, "/api/alcheme-knowledge-context-claim", {
+      appId: "last-ignition",
+      roomKey: "external:last-ignition:party:community-public",
+      circleId: 130,
+      requestedCapability: "knowledge_context",
+      purpose: "game_community_public"
+    });
+    const unrelatedAnonymous = await requestJson(server, "/api/alcheme-knowledge-context-claim", {
+      appId: "last-ignition",
+      roomKey: "external:last-ignition:party:room-alpha",
+      circleId: 130,
+      requestedCapability: "knowledge_context",
+      purpose: "run_briefing"
+    });
+
+    expect(publicKnowledge.response.status).toBe(200);
+    expect(decodeClaimPayload(publicKnowledge.json)).toMatchObject({
+      roomKey: "external:last-ignition:party:community-public",
+      circleId: 130,
+      purpose: "game_community_public"
+    });
+    expect(decodeClaimPayload(publicKnowledge.json)).not.toHaveProperty("walletPubkey");
+    expect(unrelatedAnonymous.response.status).toBe(400);
+    expect(unrelatedAnonymous.json.error).toBe("walletPubkey_required");
+  });
 });

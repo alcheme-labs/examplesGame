@@ -201,8 +201,13 @@ export function createThinAppServer(options: ThinAppServerOptions) {
     assertApp(config, input.appId);
     const roomKey = readRequiredString(input.roomKey, "roomKey");
     const roomId = readExternalRoomIdFromRoomKey(roomKey, config);
-    const walletPubkey = readRequiredString(input.walletPubkey, "walletPubkey");
-    requireRoomMember(rooms, roomId, walletPubkey, config.now());
+    const walletPubkey = readOptionalString(input.walletPubkey);
+    const purpose = readRequiredString(input.purpose, "purpose");
+    if (walletPubkey) {
+      requireRoomMember(rooms, roomId, walletPubkey, config.now());
+    } else if (roomId !== "community-public" || purpose !== "game_community_public") {
+      readRequiredString(input.walletPubkey, "walletPubkey");
+    }
     const circleId = readAllowedCircleId(config, input.circleId);
     if (input.requestedCapability !== undefined && input.requestedCapability !== "knowledge_context") {
       throw httpError(400, "invalid_requested_capability", "requestedCapability must be knowledge_context.");
@@ -214,7 +219,7 @@ export function createThinAppServer(options: ThinAppServerOptions) {
       roomKey,
       circleId,
       walletPubkey,
-      purpose: readRequiredString(input.purpose, "purpose"),
+      purpose,
       expiresAt: claimExpiresAt(config),
       nonce: config.nonce()
     }, config.signer);

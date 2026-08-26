@@ -41,17 +41,17 @@ function createHarness() {
       return jsonResponse({
         ok: true,
         appId: "last-ignition",
-        roomKey: "external:last-ignition:party:community",
+        roomKey: "external:last-ignition:party:community-public",
         circleId: 130,
         scope: {
           appId: "last-ignition",
           circleId: 130,
-          roomKey: "external:last-ignition:party:community",
-          user: "wallet-host",
-          appScoped: false,
-          userScoped: true,
+          roomKey: "external:last-ignition:party:community-public",
+          user: null,
+          appScoped: true,
+          userScoped: false,
           capability: "knowledge_context",
-          purpose: "game_community"
+          purpose: "game_community_public"
         },
         items: [
           {
@@ -139,9 +139,9 @@ describe("Alcheme community gateway", () => {
   });
 
   it("returns only knowledge items that Alcheme permits the game to display", async () => {
-    const { gateway } = createHarness();
+    const { gateway, requests } = createHarness();
 
-    const result = await gateway.fetchAcceptedKnowledge({ walletPubkey: "wallet-host" });
+    const result = await gateway.fetchAcceptedKnowledge();
 
     expect(result.items).toHaveLength(1);
     expect(result.items[0]).toMatchObject({
@@ -149,6 +149,13 @@ describe("Alcheme community gateway", () => {
       title: "Clear pressure first"
     });
     expect(result.disclaimer).toEqual({ notEndorsement: true, operatorResponsible: true });
+    const request = requests.find((candidate) => candidate.url.endsWith("/knowledge-context"));
+    const body = JSON.parse(String(request?.init.body));
+    expect(body).toMatchObject({
+      roomKey: "external:last-ignition:party:community-public",
+      purpose: "game_community_public"
+    });
+    expect(body).not.toHaveProperty("walletPubkey");
   });
 
   it("rejects oversized community content before signing or forwarding", async () => {

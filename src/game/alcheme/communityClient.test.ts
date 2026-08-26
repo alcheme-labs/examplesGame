@@ -10,26 +10,33 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 describe("browser community client", () => {
-  it("uses the authorized game-server boundary for context and submissions", async () => {
-    const calls: Array<{ url: string; init: RequestInit }> = [];
-    const authorizedFetch = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
-      calls.push({ url: String(input), init });
+  it("reads public context without a wallet and keeps submissions authorized", async () => {
+    const publicCalls: Array<{ url: string; init: RequestInit }> = [];
+    const authorizedCalls: Array<{ url: string; init: RequestInit }> = [];
+    const publicFetch = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      publicCalls.push({ url: String(input), init });
       return jsonResponse({ ok: true, items: [] });
     }) as unknown as typeof fetch;
-    const client = createBrowserCommunityClient({ authorizedFetch });
+    const authorizedFetch = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      authorizedCalls.push({ url: String(input), init });
+      return jsonResponse({ ok: true, items: [] });
+    }) as unknown as typeof fetch;
+    const client = createBrowserCommunityClient({ publicFetch, authorizedFetch });
 
-    await client.fetchAcceptedKnowledge("room-alpha");
+    await client.fetchAcceptedKnowledge();
     await client.submitPost({ text: "Hold the rim.", clientPostId: "post-1" });
 
-    expect(calls.map((call) => call.url)).toEqual([
-      "/api/community/context",
-      "/api/community/posts"
-    ]);
-    expect(JSON.parse(String(calls[0].init.body))).toEqual({ roomId: "room-alpha" });
+    expect(publicCalls.map((call) => call.url)).toEqual(["/api/community/context"]);
+    expect(JSON.parse(String(publicCalls[0].init.body))).toEqual({});
+    expect(authorizedCalls.map((call) => call.url)).toEqual(["/api/community/posts"]);
   });
 
   it("keeps server error codes for actionable UI states", async () => {
     const client = createBrowserCommunityClient({
+      publicFetch: vi.fn(async () => jsonResponse({
+        error: "external_app_not_found",
+        message: "External app is not registered."
+      }, 404)) as unknown as typeof fetch,
       authorizedFetch: vi.fn(async () => jsonResponse({
         error: "external_app_not_found",
         message: "External app is not registered."

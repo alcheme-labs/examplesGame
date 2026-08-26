@@ -6,6 +6,7 @@ import { submitExternalProgramSourceMaterial } from "@alcheme/sdk/runtime/source
 import type { createThinAppServer } from "./thinAppServer";
 
 type ThinAppServer = ReturnType<typeof createThinAppServer>;
+const PUBLIC_COMMUNITY_ROOM_ID = "community-public";
 
 export interface AlchemeCommunityGatewayOptions {
   apiBaseUrl: string;
@@ -74,16 +75,14 @@ export function createAlchemeCommunityGateway(options: AlchemeCommunityGatewayOp
     });
   };
 
-  const fetchAcceptedKnowledge = async (input: { walletPubkey: string; roomId?: string | null }) => {
-    const roomId = ensureMemberRoom(input.walletPubkey, input.roomId);
-    const roomKey = buildRoomKey(options, roomId);
+  const fetchAcceptedKnowledge = async () => {
+    const roomKey = buildRoomKey(options, PUBLIC_COMMUNITY_ROOM_ID);
     const knowledgeContextClaim = await options.thinServer.signKnowledgeClaim({
       appId: options.externalAppId,
       roomKey,
       circleId: options.primaryCircleId,
-      walletPubkey: input.walletPubkey,
       requestedCapability: "knowledge_context",
-      purpose: "game_community"
+      purpose: "game_community_public"
     });
     const context = await fetchKnowledgeContextPackage({
       apiBaseUrl,
@@ -91,11 +90,10 @@ export function createAlchemeCommunityGateway(options: AlchemeCommunityGatewayOp
       request: {
         appId: options.externalAppId,
         roomKey,
-        walletPubkey: input.walletPubkey,
         primaryCircleId: options.primaryCircleId,
         roomType: options.roomType,
         requestedCapability: "knowledge_context",
-        purpose: "game_community",
+        purpose: "game_community_public",
         knowledgeContextClaim
       }
     });

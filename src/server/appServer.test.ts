@@ -177,6 +177,21 @@ describe("game API server", () => {
     expect(internalClaim.response.status).toBe(404);
   });
 
+  it("serves public community knowledge without a player session but keeps writes protected", async () => {
+    const { server, communityGateway } = createHarness();
+
+    const context = await requestJson(server, "/api/community/context", {
+      body: { roomId: "private-room-must-be-ignored" }
+    });
+    const post = await requestJson(server, "/api/community/posts", {
+      body: { text: "Unsigned post", clientPostId: "unsigned-post" }
+    });
+
+    expect(context.response.status).toBe(200);
+    expect(communityGateway.fetchAcceptedKnowledge).toHaveBeenCalledWith();
+    expect(post.response.status).toBe(401);
+  });
+
   it("rejects cross-origin mutation requests before session or room processing", async () => {
     const { server } = createHarness();
 

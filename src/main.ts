@@ -1657,9 +1657,18 @@ async function getBrowserPlayerSessionClient() {
 }
 
 async function getBrowserCommunityClient() {
-  browserCommunityClientPromise ??= getBrowserPlayerSessionClient().then((session) =>
-    createBrowserCommunityClient({ authorizedFetch: session.authorizedFetch })
-  );
+  browserCommunityClientPromise ??= browserRuntimeReady.then((runtime) => {
+    if (!runtime?.alcheme.enabled) {
+      throw Object.assign(new Error("Alcheme game service is not configured."), { code: "game_service_unavailable" });
+    }
+    return createBrowserCommunityClient({
+      publicFetch: fetch,
+      authorizedFetch: async (input, init) => {
+        const session = await getBrowserPlayerSessionClient();
+        return await session.authorizedFetch(input, init);
+      }
+    });
+  });
   return await browserCommunityClientPromise;
 }
 
@@ -1766,7 +1775,7 @@ async function refreshAcceptedCommunityKnowledge() {
   if (status) status.value = copy.community.loading;
   if (refreshButton) refreshButton.disabled = true;
   communityRefreshPromise = getBrowserCommunityClient()
-    .then((client) => client.fetchAcceptedKnowledge(window.__orbitalFoundry?.getSnapshot().coop?.roomId))
+    .then((client) => client.fetchAcceptedKnowledge())
     .then((context) => {
       acceptedCommunityContext = context;
       acceptedCommunityKnowledge = context.items;

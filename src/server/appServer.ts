@@ -105,12 +105,8 @@ export function createGameApiServer(options: GameApiServerOptions) {
           return jsonResponse(result, 201);
         }
         if (request.method === "POST" && url.pathname === "/api/community/context") {
-          const session = options.playerSessions.getRequestSession(request);
-          const body = await readJsonObject(request);
-          return jsonResponse(await options.communityGateway.fetchAcceptedKnowledge({
-            walletPubkey: session.walletPubkey,
-            roomId: readOptionalString(body.roomId)
-          }));
+          await readJsonObject(request);
+          return jsonResponse(await options.communityGateway.fetchAcceptedKnowledge());
         }
 
         return jsonResponse({ error: "route_not_found", message: "Route not found." }, 404);

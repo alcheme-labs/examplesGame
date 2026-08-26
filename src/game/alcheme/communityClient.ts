@@ -34,17 +34,19 @@ export interface CommunitySubmission {
 }
 
 export function createBrowserCommunityClient(options: {
+  publicFetch?: typeof fetch;
   authorizedFetch: typeof fetch;
   apiBaseUrl?: string;
 }) {
   const apiBaseUrl = (options.apiBaseUrl ?? "").replace(/\/+$/, "");
+  const publicFetch = options.publicFetch ?? fetch;
 
   return {
-    async fetchAcceptedKnowledge(roomId?: string | null) {
-      return await postJson<CommunityKnowledgeContext>("/api/community/context", { roomId: roomId ?? null });
+    async fetchAcceptedKnowledge() {
+      return await postJson<CommunityKnowledgeContext>("/api/community/context", {}, publicFetch);
     },
     async submitPost(input: { text: string; clientPostId: string }) {
-      return await postJson<CommunitySubmission>("/api/community/posts", input);
+      return await postJson<CommunitySubmission>("/api/community/posts", input, options.authorizedFetch);
     },
     async submitRunExperience(input: {
       roomId?: string | null;
@@ -53,12 +55,12 @@ export function createBrowserCommunityClient(options: {
       lesson: string;
       receiptId: string;
     }) {
-      return await postJson<CommunitySubmission>("/api/community/experiences", input);
+      return await postJson<CommunitySubmission>("/api/community/experiences", input, options.authorizedFetch);
     }
   };
 
-  async function postJson<T>(path: string, body: unknown): Promise<T> {
-    const response = await options.authorizedFetch(`${apiBaseUrl}${path}`, {
+  async function postJson<T>(path: string, body: unknown, fetchImpl: typeof fetch): Promise<T> {
+    const response = await fetchImpl(`${apiBaseUrl}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body)
