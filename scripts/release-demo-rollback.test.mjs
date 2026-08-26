@@ -14,10 +14,17 @@ const rollbackLibrary = resolve("ops/release-demo-lib.sh");
 const releaseEntrypoint = resolve("ops/release-demo.sh");
 
 describe("Demo release rollback", () => {
-  it("checks the effective Nginx config rather than inactive backup files", () => {
+  it("treats the Alcheme sidecar ingress as an external dependency", () => {
     const source = readFileSync(releaseEntrypoint, "utf8");
-    expect(source).toContain("nginx -T 2>/dev/null");
-    expect(source).not.toMatch(/grep\s+-R[^\n]*\/etc\/nginx/);
+    expect(source).not.toContain("nginx -T 2>/dev/null");
+    expect(source).not.toContain("command -v nginx");
+    expect(source).not.toContain("systemctl reload nginx");
+    expect(source).toContain(
+      "canonical sidecar ingress 127.0.0.1:4320 is not listening",
+    );
+    expect(source).toContain(
+      "scripts/verify-alcheme-demo-readiness.mjs --attest --skip-game-health",
+    );
   });
 
   it("trusts only the validated candidate path for root Git readback", () => {

@@ -29,7 +29,6 @@ git_candidate() {
 command -v git >/dev/null 2>&1 || fail "git unavailable"
 command -v systemctl >/dev/null 2>&1 || fail "systemctl unavailable"
 command -v ss >/dev/null 2>&1 || fail "ss unavailable"
-command -v nginx >/dev/null 2>&1 || fail "nginx unavailable"
 [[ -x "$NODE_BIN" ]] || fail "pinned Node runtime missing: $NODE_BIN"
 [[ -x "$NPM_BIN" ]] || fail "pinned npm runtime missing: $NPM_BIN"
 [[ -f "$ENV_FILE" ]] || fail "environment file missing: $ENV_FILE"
@@ -49,14 +48,10 @@ release_sha="$(git_candidate rev-parse HEAD)" || fail "candidate Git SHA unavail
   || fail "candidate worktree is dirty"
 [[ -L "$CURRENT_LINK" ]] || fail "$CURRENT_LINK must be a symlink; complete the one-time migration first"
 
-nginx_config="$(nginx -T 2>/dev/null)" \
-  || fail "unable to read the effective Nginx configuration"
-if grep -Eq 'proxy_pass[[:space:]]+http://172\.(1[6-9]|2[0-9]|3[01])\.' <<<"$nginx_config"; then
-  fail "host Nginx still contains a Docker bridge proxy_pass"
-fi
-if grep -Eq 'listen[[:space:]]+127\.0\.0\.1:4320' <<<"$nginx_config"; then
-  fail "127.0.0.1:4320 must be owned directly by Docker Compose, not host Nginx"
-fi
+# Alcheme owns how this loopback ingress reaches its private sidecar. The Game
+# release treats it as an external dependency and never inspects or changes the
+# host Nginx/Docker topology. The signed readiness probe below verifies the
+# actual application, key, Circle binding, and PRIVATE_SIDECAR response.
 ss -ltn | grep -Eq '127\.0\.0\.1:4320[[:space:]]' \
   || fail "canonical sidecar ingress 127.0.0.1:4320 is not listening"
 

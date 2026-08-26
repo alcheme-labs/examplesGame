@@ -58,9 +58,9 @@ its target Primary Circle:
 - `GAME_PUBLIC_ORIGIN`
 
 The Demo production route is intentionally fixed at
-`ALCHEME_API_BASE_URL=http://127.0.0.1:4320/api/v1`. Docker Compose owns that
-loopback port directly; do not copy a `172.16.0.0/12` container address into a
-host Nginx file.
+`ALCHEME_API_BASE_URL=http://127.0.0.1:4320/api/v1`. The Alcheme deployment owns
+the implementation behind that loopback endpoint. The Game release consumes and
+verifies it but never changes Nginx, Docker, Alcheme images, or Alcheme data.
 
 Before a new sandbox registration, create a manifest containing the public key
 derived by `npm run alcheme:keygen`, then generate the short-lived proof that the
