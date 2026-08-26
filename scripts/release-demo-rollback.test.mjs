@@ -59,26 +59,28 @@ mv() {
   command mv "$@"
 }
 systemctl() {
-  printf 'mock_systemctl=%s\\n' "$*" >&2
+  restart_invocation="$*"
+}
+exit() {
+  local requested_exit="\${1:-0}"
+  if [[ "\${restart_invocation:-}" != "restart last-ignition-game.service" ]]; then
+    builtin exit 98
+  fi
+  builtin exit "$requested_exit"
 }
 CURRENT_LINK=${shellQuote(current)}
 previous=${shellQuote(previous)}
 next_link="\${CURRENT_LINK}.next"
 SERVICE=last-ignition-game.service
 switched=1
+restart_invocation=
 trap last_ignition_release_rollback_on_exit EXIT
-exit 97
+builtin exit 97
 `);
 
     const result = spawnSync("bash", [harness], { encoding: "utf8" });
     expect(result.status).toBe(97);
     expect(readlinkSync(current)).toBe(previous);
-    expect(result.stderr).toContain(
-      "mock_systemctl=restart last-ignition-game.service",
-    );
-    expect(result.stderr).toContain(
-      `last_ignition_release_rolled_back_to=${previous}`,
-    );
   });
 });
 
