@@ -44,7 +44,6 @@ describe("Demo release rollback", () => {
     const previous = join(root, "previous");
     const candidate = join(root, "candidate");
     const current = join(root, "current");
-    const restartMarker = join(root, "restart-marker");
     execFileSync("mkdir", [previous, candidate]);
     execFileSync("ln", ["-s", candidate, current]);
     const harness = join(root, "rollback-harness.sh");
@@ -60,7 +59,7 @@ mv() {
   command mv "$@"
 }
 systemctl() {
-  printf '%s\\n' "$*" >${shellQuote(restartMarker)}
+  printf 'mock_systemctl=%s\\n' "$*" >&2
 }
 CURRENT_LINK=${shellQuote(current)}
 previous=${shellQuote(previous)}
@@ -74,9 +73,9 @@ exit 97
     const result = spawnSync("bash", [harness], { encoding: "utf8" });
     expect(result.status).toBe(97);
     expect(readlinkSync(current)).toBe(previous);
-    expect(execFileSync("sh", ["-c", `cat ${shellQuote(restartMarker)}`], {
-      encoding: "utf8",
-    }).trim()).toBe("restart last-ignition-game.service");
+    expect(result.stderr).toContain(
+      "mock_systemctl=restart last-ignition-game.service",
+    );
     expect(result.stderr).toContain(
       `last_ignition_release_rolled_back_to=${previous}`,
     );
