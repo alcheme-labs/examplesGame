@@ -4,14 +4,22 @@ import type { ChassisDefinition } from "./model/chassis";
 import { DIRECTIVE_DEFINITIONS } from "./model/directives";
 import { FALLBACK_DRAFT_OFFERS, MODULE_DEFINITIONS } from "./model/content";
 import type { DraftOffer, ModuleDefinition } from "./model/types";
+import { SETTINGS_STORAGE_KEY } from "./settings/gameSettings";
 
 export type Locale = "en" | "zh";
 
-const LOCALE_STORAGE_KEY = "last-ignition.locale";
-
 export function resolveLocale(languages?: readonly string[] | string | null): Locale {
   const list = Array.isArray(languages) ? languages : languages ? [languages] : [];
-  return list.some((language) => language.toLowerCase().startsWith("zh")) ? "zh" : "en";
+  for (const language of list) {
+    const normalized = language.toLowerCase();
+    if (normalized.startsWith("en")) {
+      return "en";
+    }
+    if (normalized.startsWith("zh")) {
+      return "zh";
+    }
+  }
+  return "en";
 }
 
 function normalizeLocale(value: string | null | undefined): Locale | null {
@@ -30,7 +38,9 @@ export function detectLocale(): Locale {
     }
 
     try {
-      const storedLocale = normalizeLocale(window.localStorage.getItem(LOCALE_STORAGE_KEY));
+      const storedLocale = readSettingsLocale(
+        window.localStorage.getItem(SETTINGS_STORAGE_KEY)
+      );
       if (storedLocale) {
         return storedLocale;
       }
@@ -50,15 +60,15 @@ export function detectLocale(): Locale {
   return resolveLocale([...detectedLanguages, intlLocale ?? ""]);
 }
 
-export function storeLocale(locale: Locale) {
-  if (typeof window === "undefined") {
-    return;
+function readSettingsLocale(value: string | null | undefined): Locale | null {
+  if (!value) {
+    return null;
   }
-
   try {
-    window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    const parsed = JSON.parse(value) as { locale?: unknown };
+    return normalizeLocale(typeof parsed.locale === "string" ? parsed.locale : null);
   } catch {
-    // Locale switching is a convenience; rendering should still work without storage.
+    return null;
   }
 }
 

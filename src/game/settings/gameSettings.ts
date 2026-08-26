@@ -32,20 +32,19 @@ export function serializeSettings(settings: GameSettings) {
   return JSON.stringify(settings);
 }
 
-export function parseStoredSettings(raw: string | null | undefined, fallbackLocale: Locale): GameSettings {
+export function parseStoredSettings(raw: string | null | undefined, resolvedLocale: Locale): GameSettings {
   if (!raw) {
-    return createDefaultSettings(fallbackLocale);
+    return createDefaultSettings(resolvedLocale);
   }
 
   try {
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
-    const locale = parsed.locale === "zh" || parsed.locale === "en" ? parsed.locale : fallbackLocale;
-    return updateSettings(createDefaultSettings(locale), {
-      locale,
+    return updateSettings(createDefaultSettings(resolvedLocale), {
+      locale: resolvedLocale,
       masterVolume: typeof parsed.masterVolume === "number" ? parsed.masterVolume : undefined,
       muted: parsed.muted === true
     });
   } catch {
-    return createDefaultSettings(fallbackLocale);
+    return createDefaultSettings(resolvedLocale);
   }
 }

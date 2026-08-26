@@ -48,7 +48,6 @@ import {
   localizeModuleText,
   localizeObjectivePrompt,
   localizeStage,
-  storeLocale,
   type Locale
 } from "../i18n";
 import { resolveSynergyBonuses } from "../model/synergies";
@@ -4528,7 +4527,6 @@ export class GameScene extends Phaser.Scene {
     this.locale = settings.locale;
     this.soundDirector.setMasterVolume(settings.masterVolume);
     this.soundDirector.setMuted(settings.muted);
-    storeLocale(settings.locale);
 
     if (options.persist !== false) {
       this.saveSettings();

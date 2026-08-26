@@ -40,6 +40,20 @@ describe("gameSettings", () => {
       muted: true
     });
 
-    expect(parseStoredSettings(serializeSettings(settings), "en")).toEqual(settings);
+    expect(parseStoredSettings(serializeSettings(settings), "zh")).toEqual(settings);
+  });
+
+  it("keeps the already-resolved locale while restoring audio settings", () => {
+    const stored = serializeSettings({
+      locale: "zh",
+      masterVolume: 0.55,
+      muted: true
+    });
+
+    expect(parseStoredSettings(stored, "en")).toEqual({
+      locale: "en",
+      masterVolume: 0.55,
+      muted: true
+    });
   });
 });

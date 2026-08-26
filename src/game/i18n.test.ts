@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   detectLocale,
@@ -16,9 +16,43 @@ import type { DraftOffer } from "./model/types";
 const hasCjk = (value: string) => /[\u3400-\u9fff]/.test(value);
 
 describe("i18n", () => {
-  it("resolves Chinese browser locales and falls back to English", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("respects browser language priority instead of any Chinese fallback", () => {
     expect(resolveLocale(["zh-CN", "en-US"])).toBe("zh");
     expect(resolveLocale(["en-US"])).toBe("en");
+    expect(resolveLocale(["en-US", "zh-CN"])).toBe("en");
+  });
+
+  it("uses the canonical settings locale and ignores the legacy auto-detected key", () => {
+    stubBrowser({
+      languages: ["en-US", "zh-CN"],
+      storage: {
+        "last-ignition.locale": "zh"
+      }
+    });
+    expect(detectLocale()).toBe("en");
+
+    stubBrowser({
+      languages: ["en-US", "zh-CN"],
+      storage: {
+        "last-ignition.settings": JSON.stringify({ locale: "zh" })
+      }
+    });
+    expect(detectLocale()).toBe("zh");
+  });
+
+  it("lets an explicit URL locale override stored settings", () => {
+    stubBrowser({
+      search: "?lang=en",
+      languages: ["zh-CN", "en-US"],
+      storage: {
+        "last-ignition.settings": JSON.stringify({ locale: "zh" })
+      }
+    });
+    expect(detectLocale()).toBe("en");
   });
 
   it("localizes campaign stage display text without touching stage identity", () => {
@@ -72,3 +106,21 @@ describe("i18n", () => {
     expect(detectLocale()).toMatch(/^(en|zh)$/);
   });
 });
+
+function stubBrowser(input: {
+  search?: string;
+  languages: string[];
+  storage?: Record<string, string>;
+}) {
+  const storage = input.storage ?? {};
+  vi.stubGlobal("window", {
+    location: { search: input.search ?? "" },
+    localStorage: {
+      getItem: (key: string) => storage[key] ?? null
+    }
+  });
+  vi.stubGlobal("navigator", {
+    languages: input.languages,
+    language: input.languages[0] ?? ""
+  });
+}
