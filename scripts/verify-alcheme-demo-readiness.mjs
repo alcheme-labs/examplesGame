@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import {
+  assessExternalAppIntegrationStatus,
   assertCanonicalDemoPrivateApiBaseUrl,
   buildKnowledgeContextSmokeRequest,
   buildServerKeyProof,
@@ -38,13 +39,19 @@ const circleId = readPositiveInteger(
 );
 
 let integrationStatus = await fetchIntegrationStatus();
-assertRegisteredFingerprint(integrationStatus);
-if (!integrationStatus.runtime.serverKeyVerification.verified && shouldAttest) {
+let integrationAssessment = assessIntegrationStatus(integrationStatus);
+if (
+  !integrationAssessment.ok &&
+  integrationAssessment.error === "registered_server_key_unverified" &&
+  shouldAttest
+) {
   await attestCurrentServerKey();
   integrationStatus = await fetchIntegrationStatus();
-  assertRegisteredFingerprint(integrationStatus);
+  integrationAssessment = assessIntegrationStatus(integrationStatus);
 }
-assertIntegrationReady(integrationStatus);
+if (!integrationAssessment.ok) {
+  fail(integrationAssessment.error, integrationAssessment.detail);
+}
 
 const smokeNonce = randomUUID();
 const roomKey = `external:${appId}:${roomType}:release-smoke-${smokeNonce}`;
@@ -116,8 +123,8 @@ console.log(JSON.stringify({
   appId,
   circleId,
   serverKeyFingerprint: signer.fingerprint,
-  serverKeyVerifiedAt:
-    integrationStatus.runtime.serverKeyVerification.verifiedAt,
+  serverKeyVerifiedAt: integrationAssessment.verifiedAt,
+  serverKeyVerificationSource: integrationAssessment.verificationSource,
   integrationNextAction: integrationStatus.nextAction,
   privateApiBaseUrl,
   nodeRole,
@@ -145,43 +152,18 @@ async function fetchIntegrationStatus() {
       `${response.status}:${extractErrorCode(body)}`,
     );
   }
-  if (!body?.runtime?.serverKeyVerification) {
-    fail("integration_status_server_key_verification_missing", "deploy Query API first");
+  if (!body || typeof body !== "object" || !body.runtime) {
+    fail("integration_status_invalid_response", "runtime missing");
   }
   return body;
 }
 
-function assertRegisteredFingerprint(status) {
-  const registeredFingerprint =
-    status.runtime.serverKeyVerification.fingerprint;
-  if (registeredFingerprint !== signer.fingerprint) {
-    fail(
-      "registered_server_key_fingerprint_mismatch",
-      `expected=${signer.fingerprint} actual=${registeredFingerprint || "missing"}`,
-    );
-  }
-}
-
-function assertIntegrationReady(status) {
-  const verification = status.runtime.serverKeyVerification;
-  if (!verification.verified) {
-    fail("registered_server_key_unverified", "run npm run alcheme:attest");
-  }
-  if (Number(status.circleBinding?.primaryCircleId) !== circleId) {
-    fail(
-      "primary_circle_binding_mismatch",
-      `expected=${circleId} actual=${status.circleBinding?.primaryCircleId ?? "missing"}`,
-    );
-  }
-  const blocking = Array.isArray(status.errors)
-    ? status.errors.filter((error) => error?.severity === "blocking")
-    : [];
-  if (blocking.length > 0) {
-    fail(
-      "integration_status_blocking_errors",
-      blocking.map((error) => error.code).join(","),
-    );
-  }
+function assessIntegrationStatus(status) {
+  return assessExternalAppIntegrationStatus({
+    status,
+    expectedCircleId: circleId,
+    expectedFingerprint: signer.fingerprint,
+  });
 }
 
 async function attestCurrentServerKey() {

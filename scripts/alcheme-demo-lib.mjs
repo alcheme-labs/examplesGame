@@ -148,6 +148,57 @@ export function computeBodyDigest(body) {
   return createHash("sha256").update(JSON.stringify(body)).digest("hex");
 }
 
+export function assessExternalAppIntegrationStatus({
+  status,
+  expectedCircleId,
+  expectedFingerprint,
+}) {
+  const verification = status?.runtime?.serverKeyVerification ?? null;
+  if (verification) {
+    const registeredFingerprint = verification.fingerprint;
+    if (registeredFingerprint !== expectedFingerprint) {
+      return {
+        ok: false,
+        error: "registered_server_key_fingerprint_mismatch",
+        detail: `expected=${expectedFingerprint} actual=${registeredFingerprint || "missing"}`,
+      };
+    }
+    if (!verification.verified) {
+      return {
+        ok: false,
+        error: "registered_server_key_unverified",
+        detail: "run npm run alcheme:attest",
+      };
+    }
+  }
+
+  if (Number(status?.circleBinding?.primaryCircleId) !== expectedCircleId) {
+    return {
+      ok: false,
+      error: "primary_circle_binding_mismatch",
+      detail: `expected=${expectedCircleId} actual=${status?.circleBinding?.primaryCircleId ?? "missing"}`,
+    };
+  }
+  const blocking = Array.isArray(status?.errors)
+    ? status.errors.filter((error) => error?.severity === "blocking")
+    : [];
+  if (blocking.length > 0) {
+    return {
+      ok: false,
+      error: "integration_status_blocking_errors",
+      detail: blocking.map((error) => error.code).join(","),
+    };
+  }
+
+  return {
+    ok: true,
+    verificationSource: verification
+      ? "integration_status"
+      : "signed_knowledge_context_smoke",
+    verifiedAt: verification?.verifiedAt ?? null,
+  };
+}
+
 function normalizeAppId(value) {
   const appId = String(value || "").trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9-]{1,47}$/.test(appId)) {

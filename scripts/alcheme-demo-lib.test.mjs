@@ -9,11 +9,14 @@ import { expect, test } from "vitest";
 import bs58 from "bs58";
 
 import {
+  assessExternalAppIntegrationStatus,
   assertCanonicalDemoPrivateApiBaseUrl,
   buildKnowledgeContextSmokeRequest,
   buildRegistrationProof,
   createDeploymentSigner,
 } from "./alcheme-demo-lib.mjs";
+
+const expectedFingerprint = `sha256:${"a".repeat(64)}`;
 
 function makeSigner() {
   const { privateKey } = generateKeyPairSync("ed25519");
@@ -125,4 +128,117 @@ test("Demo readiness accepts only the canonical loopback sidecar ingress", () =>
       /must be http:\/\/127\.0\.0\.1:4320\/api\/v1/,
     );
   }
+});
+
+test("Demo readiness accepts the live legacy status only behind a signed smoke", () => {
+  const assessment = assessExternalAppIntegrationStatus({
+    status: {
+      circleBinding: { primaryCircleId: 247 },
+      runtime: {
+        capabilities: {},
+        appCapabilitySummary: {},
+        serverKeyLifecycle: { mode: "legacy" },
+      },
+      errors: [],
+    },
+    expectedCircleId: 247,
+    expectedFingerprint,
+  });
+
+  expect(assessment).toEqual({
+    ok: true,
+    verificationSource: "signed_knowledge_context_smoke",
+    verifiedAt: null,
+  });
+});
+
+test("Demo readiness keeps modern fingerprint and verification failures closed", () => {
+  const status = {
+    circleBinding: { primaryCircleId: 247 },
+    runtime: {
+      serverKeyVerification: {
+        verified: true,
+        verifiedAt: "2026-08-26T00:00:00.000Z",
+        fingerprint: expectedFingerprint,
+      },
+    },
+    errors: [],
+  };
+
+  expect(assessExternalAppIntegrationStatus({
+    status,
+    expectedCircleId: 247,
+    expectedFingerprint,
+  })).toEqual({
+    ok: true,
+    verificationSource: "integration_status",
+    verifiedAt: "2026-08-26T00:00:00.000Z",
+  });
+
+  expect(assessExternalAppIntegrationStatus({
+    status: {
+      ...status,
+      runtime: {
+        serverKeyVerification: {
+          ...status.runtime.serverKeyVerification,
+          fingerprint: `sha256:${"b".repeat(64)}`,
+        },
+      },
+    },
+    expectedCircleId: 247,
+    expectedFingerprint,
+  })).toMatchObject({
+    ok: false,
+    error: "registered_server_key_fingerprint_mismatch",
+  });
+
+  expect(assessExternalAppIntegrationStatus({
+    status: {
+      ...status,
+      runtime: {
+        serverKeyVerification: {
+          ...status.runtime.serverKeyVerification,
+          verified: false,
+          verifiedAt: null,
+        },
+      },
+    },
+    expectedCircleId: 247,
+    expectedFingerprint,
+  })).toMatchObject({
+    ok: false,
+    error: "registered_server_key_unverified",
+  });
+});
+
+test("legacy compatibility still rejects Circle and blocking errors", () => {
+  const baseStatus = {
+    circleBinding: { primaryCircleId: 247 },
+    runtime: { serverKeyLifecycle: { mode: "legacy" } },
+    errors: [],
+  };
+
+  expect(assessExternalAppIntegrationStatus({
+    status: {
+      ...baseStatus,
+      circleBinding: { primaryCircleId: 999 },
+    },
+    expectedCircleId: 247,
+    expectedFingerprint,
+  })).toMatchObject({
+    ok: false,
+    error: "primary_circle_binding_mismatch",
+  });
+
+  expect(assessExternalAppIntegrationStatus({
+    status: {
+      ...baseStatus,
+      errors: [{ code: "private_sidecar_required", severity: "blocking" }],
+    },
+    expectedCircleId: 247,
+    expectedFingerprint,
+  })).toMatchObject({
+    ok: false,
+    error: "integration_status_blocking_errors",
+  });
 });
