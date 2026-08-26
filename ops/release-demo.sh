@@ -20,6 +20,10 @@ NPM_BIN="${LAST_IGNITION_NPM_BIN:-$(dirname "$NODE_BIN")/npm}"
 
 fail() { echo "last_ignition_release_failed: $*" >&2; exit 1; }
 
+git_candidate() {
+  git -c "safe.directory=$candidate" -C "$candidate" "$@"
+}
+
 [[ "$#" -eq 1 ]] || fail "usage: $0 /opt/last-ignition-game/releases/<full-git-sha>"
 [[ "${EUID:-$(id -u)}" -eq 0 ]] || fail "run as root"
 command -v git >/dev/null 2>&1 || fail "git unavailable"
@@ -37,11 +41,11 @@ case "$candidate" in
   *) fail "candidate must be inside $release_root" ;;
 esac
 [[ -d "$candidate/.git" || -f "$candidate/.git" ]] || fail "candidate is not a Git worktree"
-release_sha="$(git -C "$candidate" rev-parse HEAD)" || fail "candidate Git SHA unavailable"
+release_sha="$(git_candidate rev-parse HEAD)" || fail "candidate Git SHA unavailable"
 [[ "$release_sha" =~ ^[0-9a-f]{40}$ ]] || fail "candidate must resolve a full Git SHA"
 [[ "$(basename "$candidate")" == "$release_sha" ]] \
   || fail "candidate directory name must equal its full Git SHA"
-[[ -z "$(git -C "$candidate" status --short --untracked-files=all)" ]] \
+[[ -z "$(git_candidate status --short --untracked-files=all)" ]] \
   || fail "candidate worktree is dirty"
 [[ -L "$CURRENT_LINK" ]] || fail "$CURRENT_LINK must be a symlink; complete the one-time migration first"
 

@@ -20,6 +20,18 @@ describe("Demo release rollback", () => {
     expect(source).not.toMatch(/grep\s+-R[^\n]*\/etc\/nginx/);
   });
 
+  it("trusts only the validated candidate path for root Git readback", () => {
+    const source = readFileSync(releaseEntrypoint, "utf8");
+    expect(source).toContain(
+      'git -c "safe.directory=$candidate" -C "$candidate" "$@"',
+    );
+    expect(source).toContain('release_sha="$(git_candidate rev-parse HEAD)"');
+    expect(source).toContain(
+      'git_candidate status --short --untracked-files=all',
+    );
+    expect(source).not.toContain('git config --global --add safe.directory');
+  });
+
   it("restores the previous symlink and restarts the service on exit failure", () => {
     const root = mkdtempSync(join(tmpdir(), "last-ignition-rollback-"));
     const previous = join(root, "previous");
