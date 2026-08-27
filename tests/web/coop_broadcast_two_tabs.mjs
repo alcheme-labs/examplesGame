@@ -17,7 +17,16 @@ try {
   await ensureMultiplayerPrep(hostPage);
 
   await hostPage.click("#room-create-button");
-  await hostPage.waitForFunction("() => window.__orbitalFoundry.getSnapshot().coop?.role === 'host'");
+  await hostPage.waitForFunction(() => {
+    const snapshotRoomId = window.__orbitalFoundry.getSnapshot().coop?.roomId;
+    const inputRoomId = document.querySelector("#room-code-input")?.value;
+    return (
+      window.__orbitalFoundry.getSnapshot().coop?.role === "host" &&
+      typeof snapshotRoomId === "string" &&
+      snapshotRoomId !== "room-test" &&
+      inputRoomId === snapshotRoomId
+    );
+  });
   const hostRoomId = await hostPage.$eval("#room-code-input", (input) => input.value);
 
   await guestPage.goto(`${gameUrl}?coopTransport=broadcast&alchemeRoomId=${encodeURIComponent(hostRoomId)}`, { waitUntil: "networkidle" });

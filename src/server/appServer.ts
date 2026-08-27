@@ -1,8 +1,10 @@
 import type { createAlchemeCommunityGateway } from "./alchemeCommunityGateway";
+import type { createGameRealtimeGateway } from "./gameRealtimeGateway";
 import type { createPlayerSessionStore } from "./playerSessions";
 import type { createThinAppServer } from "./thinAppServer";
 
 type CommunityGateway = ReturnType<typeof createAlchemeCommunityGateway>;
+type GameRealtimeGateway = ReturnType<typeof createGameRealtimeGateway>;
 type PlayerSessions = ReturnType<typeof createPlayerSessionStore>;
 type ThinAppServer = ReturnType<typeof createThinAppServer>;
 
@@ -22,9 +24,10 @@ export interface GameApiServerOptions {
   publicConfig: GamePublicConfig;
   playerSessions: PlayerSessions;
   thinServer: ThinAppServer;
+  realtimeGateway: Pick<GameRealtimeGateway, "issueTicket">;
   communityGateway: Pick<
     CommunityGateway,
-    "submitRunExperience" | "submitCommunityPost" | "fetchAcceptedKnowledge"
+    "submitRunExperience" | "submitCommunityPost" | "submitMessageSourceMaterials" | "fetchAcceptedKnowledge"
   >;
 }
 
@@ -75,6 +78,14 @@ export function createGameApiServer(options: GameApiServerOptions) {
         if (request.method === "GET" && url.pathname === "/api/player-session") {
           return jsonResponse({ session: options.playerSessions.getRequestSession(request) });
         }
+        if (request.method === "POST" && url.pathname === "/api/rooms/realtime-ticket") {
+          assertExactOrigin(request, options.publicOrigin);
+          const session = options.playerSessions.getRequestSession(request);
+          const body = await readJsonObject(request);
+          const roomId = readString(body.roomId);
+          const member = options.thinServer.getRoomMember(roomId, session.walletPubkey);
+          return jsonResponse(options.realtimeGateway.issueTicket({ roomId, member }), 201);
+        }
 
         const thinRoute = `${request.method} ${url.pathname}`;
         if (THIN_SERVER_ROUTES.has(thinRoute)) {
@@ -104,6 +115,17 @@ export function createGameApiServer(options: GameApiServerOptions) {
           });
           return jsonResponse(result, 201);
         }
+        if (request.method === "POST" && url.pathname === "/api/community/message-source-materials") {
+          assertExactOrigin(request, options.publicOrigin);
+          const session = options.playerSessions.getRequestSession(request);
+          const body = await readJsonObject(request);
+          const result = await options.communityGateway.submitMessageSourceMaterials({
+            walletPubkey: session.walletPubkey,
+            roomId: readString(body.roomId),
+            envelopeIds: readStringArray(body.envelopeIds)
+          });
+          return jsonResponse(result, result.ok ? 201 : 207);
+        }
         if (request.method === "POST" && url.pathname === "/api/community/context") {
           await readJsonObject(request);
           return jsonResponse(await options.communityGateway.fetchAcceptedKnowledge());
@@ -124,6 +146,12 @@ function assertAllowedOrigin(request: Request, publicOrigin: string) {
   const origin = request.headers.get("origin");
   if (origin && origin !== publicOrigin) {
     throw apiError(403, "request_origin_forbidden", "Request origin is not allowed.");
+  }
+}
+
+function assertExactOrigin(request: Request, publicOrigin: string) {
+  if (request.headers.get("origin") !== publicOrigin) {
+    throw apiError(403, "request_origin_required", "Exact request origin is required.");
   }
 }
 
@@ -155,6 +183,13 @@ function readOptionalString(value: unknown) {
     return null;
   }
   return readString(value);
+}
+
+function readStringArray(value: unknown) {
+  if (!Array.isArray(value)) {
+    throw apiError(400, "string_array_required", "A string array is required.");
+  }
+  return value.map(readString);
 }
 
 function jsonResponse(body: unknown, status = 200) {

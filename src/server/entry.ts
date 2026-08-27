@@ -23,6 +23,7 @@ const server = createServer(async (incoming, outgoing) => {
     }));
   }
 });
+runtime.realtimeGateway.attach(server);
 
 server.listen(runtime.port, runtime.host, () => {
   console.log(JSON.stringify({

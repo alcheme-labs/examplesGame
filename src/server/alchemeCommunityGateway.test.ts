@@ -10,7 +10,7 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
-function createHarness() {
+function createHarness(options: { failEnvelopeId?: string } = {}) {
   const thinServer = createThinAppServer({
     externalAppId: "last-ignition",
     roomType: "party",
@@ -30,6 +30,13 @@ function createHarness() {
       return jsonResponse({ error: "source_material_not_found" }, 404);
     }
     if (url.endsWith("/external-apps/last-ignition/source-materials")) {
+      const body = JSON.parse(String(init.body));
+      if (body.originRef === options.failEnvelopeId) {
+        return jsonResponse({
+          error: "communication_message_contribution_not_authorized",
+          message: "Contribution grant is missing."
+        }, 403);
+      }
       return jsonResponse({
         ok: true,
         sourceMaterialId: 42,
@@ -86,7 +93,7 @@ function createHarness() {
     thinServer,
     fetch: fetchImpl
   });
-  return { gateway, requests, fetchImpl };
+  return { gateway, requests, fetchImpl, thinServer };
 }
 
 describe("Alcheme community gateway", () => {
@@ -167,5 +174,65 @@ describe("Alcheme community gateway", () => {
       clientPostId: "post-oversized"
     })).rejects.toMatchObject({ code: "community_post_text_required", status: 400 });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("submits each selected communication envelope as its own canonical message source", async () => {
+    const { gateway, requests, thinServer } = createHarness();
+    thinServer.createRoom({
+      roomId: "room-messages",
+      hostWalletPubkey: "wallet-host",
+      stageId: "restore-ring"
+    });
+
+    const result = await gateway.submitMessageSourceMaterials({
+      walletPubkey: "wallet-host",
+      roomId: "room-messages",
+      envelopeIds: ["message-1", "message-2"]
+    });
+
+    expect(result).toMatchObject({ ok: true, circleId: 130, failure: null });
+    expect(result.results).toHaveLength(2);
+    const submissions = requests
+      .filter((request) => request.url.endsWith("/source-materials"))
+      .map((request) => JSON.parse(String(request.init.body)));
+    expect(submissions).toEqual([
+      expect.objectContaining({
+        originType: "communication_message",
+        originRef: "message-1",
+        roomKey: "external:last-ignition:party:room-messages",
+        submittedByPubkey: "wallet-host"
+      }),
+      expect.objectContaining({
+        originType: "communication_message",
+        originRef: "message-2",
+        roomKey: "external:last-ignition:party:room-messages",
+        submittedByPubkey: "wallet-host"
+      })
+    ]);
+  });
+
+  it("returns the exact failed envelope after preserving completed SourceMaterial ids", async () => {
+    const { gateway, thinServer } = createHarness({ failEnvelopeId: "message-2" });
+    thinServer.createRoom({
+      roomId: "room-partial",
+      hostWalletPubkey: "wallet-host",
+      stageId: "restore-ring"
+    });
+
+    const result = await gateway.submitMessageSourceMaterials({
+      walletPubkey: "wallet-host",
+      roomId: "room-partial",
+      envelopeIds: ["message-1", "message-2"]
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      results: [{ envelopeId: "message-1", sourceMaterialId: 42 }],
+      failure: {
+        envelopeId: "message-2",
+        envelopeIndex: 1,
+        code: "communication_message_contribution_not_authorized"
+      }
+    });
   });
 });

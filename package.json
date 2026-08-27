@@ -34,10 +34,12 @@
     "bs58": "^6.0.0",
     "livekit-client": "^2.18.9",
     "phaser": "^3.90.0",
-    "tweetnacl": "^1.0.3"
+    "tweetnacl": "^1.0.3",
+    "ws": "^8.21.3"
   },
   "devDependencies": {
     "@types/node": "^26.1.0",
+    "@types/ws": "^8.18.1",
     "playwright": "^1.59.1",
     "typescript": "^6.0.2",
     "vite": "^8.0.7",

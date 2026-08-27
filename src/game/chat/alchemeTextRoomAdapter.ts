@@ -3,11 +3,7 @@ import {
   type CommunicationContributionGrantInput,
   type WalletSigner
 } from "@alcheme/sdk/runtime/communication";
-import {
-  submitCommunicationMessagesAsSourceMaterials,
-  type ExternalProgramSourceMaterialSubmission,
-  type ExternalProgramSourceMaterialSubmissionResult
-} from "@alcheme/sdk/runtime/source-materials";
+import type { BrowserMessageSourceResult } from "../alcheme/browserMessageSources";
 
 export interface AlchemeTextRoomAdapterOptions {
   apiBaseUrl: string;
@@ -19,9 +15,10 @@ export interface AlchemeTextRoomAdapterOptions {
   parentCircleId?: number;
   appRoomClaim?: AlchemeAppRoomClaim | ((input: AlchemeRoomClaimInput) => Promise<AlchemeAppRoomClaim>);
   contributionGrant?: () => CommunicationContributionGrantInput | undefined;
-  sourceSubmissionClaim?: (
-    input: Omit<ExternalProgramSourceMaterialSubmission, "sourceSubmissionClaim">
-  ) => Promise<AlchemeAppRoomClaim>;
+  messageSourceSubmitter?: (input: {
+    roomId: string;
+    envelopeIds: string[];
+  }) => Promise<BrowserMessageSourceResult[]>;
 }
 
 export interface AlchemeAppRoomClaim {
@@ -63,7 +60,7 @@ export interface AlchemeTextRoomConnection {
   getSnapshot(): AlchemeTextRoomSnapshot;
   refresh(): Promise<AlchemeTextRoomSnapshot>;
   sendText(text: string): Promise<AlchemeTextRoomSnapshot>;
-  submitSelectedMessages(envelopeIds: string[]): Promise<ExternalProgramSourceMaterialSubmissionResult[]>;
+  submitSelectedMessages(envelopeIds: string[]): Promise<BrowserMessageSourceResult[]>;
 }
 
 export interface AlchemeCommunicationSessionAccess {
@@ -101,13 +98,9 @@ export function createAlchemeTextRoomAdapter(options: AlchemeTextRoomAdapterOpti
         displayName: input.displayName,
         walletPubkey: options.wallet.publicKey,
         chatClient,
-        sourceMaterialOptions: options.parentCircleId && options.sourceSubmissionClaim
+        sourceMaterialOptions: options.messageSourceSubmitter
           ? {
-              apiBaseUrl,
-              appId: options.externalAppId,
-              circleId: options.parentCircleId,
-              buildClaim: options.sourceSubmissionClaim,
-              fetch: options.fetch
+              submit: options.messageSourceSubmitter
             }
           : undefined
       });
@@ -165,11 +158,7 @@ class AlchemeTextRoomConnectionImpl implements AlchemeTextRoomConnection {
       walletPubkey: string;
       chatClient: ReturnType<typeof createAlchemeGameChatClient>;
       sourceMaterialOptions?: {
-        apiBaseUrl: string;
-        appId: string;
-        circleId: number;
-        buildClaim: AlchemeTextRoomAdapterOptions["sourceSubmissionClaim"];
-        fetch?: typeof fetch;
+        submit: NonNullable<AlchemeTextRoomAdapterOptions["messageSourceSubmitter"]>;
       };
     }
   ) {
@@ -184,11 +173,7 @@ class AlchemeTextRoomConnectionImpl implements AlchemeTextRoomConnection {
     walletPubkey: string;
     chatClient: ReturnType<typeof createAlchemeGameChatClient>;
     sourceMaterialOptions?: {
-      apiBaseUrl: string;
-      appId: string;
-      circleId: number;
-      buildClaim: AlchemeTextRoomAdapterOptions["sourceSubmissionClaim"];
-      fetch?: typeof fetch;
+      submit: NonNullable<AlchemeTextRoomAdapterOptions["messageSourceSubmitter"]>;
     };
   }) {
     const connection = new AlchemeTextRoomConnectionImpl(input);
@@ -247,39 +232,21 @@ class AlchemeTextRoomConnectionImpl implements AlchemeTextRoomConnection {
 
   async submitSelectedMessages(envelopeIds: string[]) {
     const source = this.input.sourceMaterialOptions;
-    const buildClaim = source?.buildClaim;
-    if (!source || !buildClaim) {
+    if (!source) {
       throw new Error("alcheme_source_submission_unavailable");
     }
     const messages = new Map(this.messages.map((message) => [message.envelopeId, message]));
-    return submitCommunicationMessagesAsSourceMaterials({
-      apiBaseUrl: source.apiBaseUrl,
-      appId: source.appId,
-      envelopeIds,
-      buildRequest: async (envelopeId) => {
-        const message = messages.get(envelopeId);
-        if (!message) {
-          throw Object.assign(new Error(`Selected message is no longer visible: ${envelopeId}`), {
-            code: "selected_message_not_visible",
-            envelopeId
-          });
-        }
-        const request = {
-          roomKey: this.roomKey,
-          originType: "communication_message" as const,
-          originRef: envelopeId,
-          targetCircleId: source.circleId,
-          summaryText: message.text.replace(/\s+/g, " ").trim().slice(0, 280),
-          evidencePrivacyClass: "circle_only" as const,
-          requestedLifecycleStatus: "submitted" as const,
-          submittedByPubkey: this.input.walletPubkey
-        };
-        return {
-          ...request,
-          sourceSubmissionClaim: await buildClaim(request)
-        };
-      },
-      fetch: source.fetch
+    for (const envelopeId of envelopeIds) {
+      if (!messages.has(envelopeId)) {
+        throw Object.assign(new Error(`Selected message is no longer visible: ${envelopeId}`), {
+          code: "selected_message_not_visible",
+          envelopeId
+        });
+      }
+    }
+    return source.submit({
+      roomId: this.roomId,
+      envelopeIds
     });
   }
 }

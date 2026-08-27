@@ -10,12 +10,34 @@ export interface CoopTransportEvent {
 
 export type CoopTransportHandler = (event: CoopTransportEvent) => void;
 
+export interface CoopTransportIdentity {
+  roomId: string;
+  peerId: string;
+  role: "host" | "player";
+  displayName: string;
+}
+
+export interface CoopTransportPeer {
+  peerId: string;
+  role: "host" | "player";
+  displayName: string;
+}
+
+export interface CoopTransportState {
+  status: CoopTransportStatus;
+  identity: CoopTransportIdentity | null;
+  peers: CoopTransportPeer[];
+  reason?: string;
+}
+
 export interface CoopTransport {
   readonly kind: string;
   readonly status: CoopTransportStatus;
   connect(topic: string): Promise<void>;
   publish(message: CoopMessage): Promise<void>;
   subscribe(handler: CoopTransportHandler): () => void;
+  getState?(): CoopTransportState;
+  subscribeState?(handler: (state: CoopTransportState) => void): () => void;
   disconnect(): Promise<void>;
 }
 

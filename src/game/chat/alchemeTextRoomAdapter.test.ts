@@ -76,12 +76,17 @@ describe("alcheme text room adapter", () => {
           }
         }, 201);
       }
-      if (url.endsWith("/external-apps/last-ignition/source-materials")) {
-        return jsonResponse({ ok: true, sourceMaterialId: 91, lifecycleStatus: "submitted", circleId: 130 }, 201);
-      }
       return jsonResponse({ error: "unexpected_route" }, 404);
     });
-    const sourceSubmissionClaim = vi.fn(async () => ({ payload: "source-claim", signature: "source-signature" }));
+    const messageSourceSubmitter = vi.fn(async (input: { roomId: string; envelopeIds: string[] }) => input.envelopeIds.map((envelopeId) => ({
+      ok: true as const,
+      envelopeId,
+      sourceMaterialId: 91,
+      lifecycleStatus: "submitted",
+      circleId: 130,
+      originRef: envelopeId,
+      deduplicated: false
+    })));
     const adapter = createAlchemeTextRoomAdapter({
       apiBaseUrl: "https://api.example.test/api/v1",
       externalAppId: "last-ignition",
@@ -92,7 +97,7 @@ describe("alcheme text room adapter", () => {
         circleId: 130,
         grantExpiresAt: "2026-05-15T18:00:00.000Z"
       }),
-      sourceSubmissionClaim,
+      messageSourceSubmitter,
       wallet: {
         publicKey: "wallet-111",
         signMessage: vi.fn(async () => new Uint8Array([1, 2, 3]))
@@ -144,10 +149,9 @@ describe("alcheme text room adapter", () => {
     await expect(connection.submitSelectedMessages(["message-1"])).resolves.toMatchObject([
       { sourceMaterialId: 91 }
     ]);
-    expect(sourceSubmissionClaim).toHaveBeenCalledWith(expect.objectContaining({
-      originType: "communication_message",
-      originRef: "message-1",
-      submittedByPubkey: "wallet-111"
-    }));
+    expect(messageSourceSubmitter).toHaveBeenCalledWith({
+      roomId: "coop-restore-ring",
+      envelopeIds: ["message-1"]
+    });
   });
 });

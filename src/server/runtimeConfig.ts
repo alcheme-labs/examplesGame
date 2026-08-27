@@ -10,6 +10,7 @@ import bs58 from "bs58";
 
 import { createAlchemeCommunityGateway } from "./alchemeCommunityGateway";
 import { createGameApiServer, type GamePublicConfig } from "./appServer";
+import { createGameRealtimeGateway } from "./gameRealtimeGateway";
 import { createPlayerSessionStore } from "./playerSessions";
 import { createThinAppServer } from "./thinAppServer";
 
@@ -21,6 +22,7 @@ export interface GameRuntimeConfig {
   serverPublicKey: string;
   ephemeralSigner: boolean;
   apiServer: ReturnType<typeof createGameApiServer>;
+  realtimeGateway: ReturnType<typeof createGameRealtimeGateway>;
 }
 
 export function createGameRuntimeConfig(env: NodeJS.ProcessEnv = process.env): GameRuntimeConfig {
@@ -54,6 +56,7 @@ export function createGameRuntimeConfig(env: NodeJS.ProcessEnv = process.env): G
     primaryCircleId,
     thinServer
   });
+  const realtimeGateway = createGameRealtimeGateway({ publicOrigin });
   const publicConfig: GamePublicConfig = {
     alcheme: {
       enabled: true,
@@ -72,11 +75,13 @@ export function createGameRuntimeConfig(env: NodeJS.ProcessEnv = process.env): G
     publicConfig,
     serverPublicKey: signer.publicKey,
     ephemeralSigner: signer.ephemeral,
+    realtimeGateway,
     apiServer: createGameApiServer({
       publicOrigin,
       publicConfig,
       playerSessions,
       thinServer,
+      realtimeGateway,
       communityGateway
     })
   };

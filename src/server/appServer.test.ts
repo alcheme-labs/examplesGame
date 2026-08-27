@@ -48,6 +48,21 @@ function createHarness() {
       originRef: `post:${input.walletPubkey}`,
       deduplicated: false
     })),
+    submitMessageSourceMaterials: vi.fn(async (input: { roomId: string; envelopeIds: string[] }) => ({
+      ok: true as const,
+      roomId: input.roomId,
+      circleId: 130,
+      results: input.envelopeIds.map((envelopeId, index) => ({
+        ok: true as const,
+        envelopeId,
+        sourceMaterialId: 90 + index,
+        lifecycleStatus: "submitted",
+        circleId: 130,
+        originRef: envelopeId,
+        deduplicated: false
+      })),
+      failure: null
+    })),
     fetchAcceptedKnowledge: vi.fn(async () => ({
       ok: true,
       circleId: 130,
@@ -55,6 +70,17 @@ function createHarness() {
       cacheTtlSec: 60,
       disclaimer: { notEndorsement: true, operatorResponsible: true },
       items: []
+    }))
+  };
+  const realtimeGateway = {
+    issueTicket: vi.fn((input) => ({
+      ticket: "t".repeat(24),
+      roomId: input.roomId,
+      peerId: input.member.role === "host" ? "host" : "player-test",
+      role: input.member.role === "host" ? "host" : "player",
+      expiresAt: "2026-08-27T00:00:00.000Z",
+      path: "/api/rooms/realtime",
+      protocol: "last-ignition-coop-v2"
     }))
   };
   const server = createGameApiServer({
@@ -71,9 +97,10 @@ function createHarness() {
     },
     playerSessions,
     thinServer,
+    realtimeGateway,
     communityGateway
   });
-  return { server, communityGateway };
+  return { server, communityGateway, realtimeGateway };
 }
 
 async function requestJson(
@@ -202,5 +229,65 @@ describe("game API server", () => {
 
     expect(result.response.status).toBe(403);
     expect(result.body.error).toBe("request_origin_forbidden");
+  });
+
+  it("issues an exact-origin realtime ticket only to the authenticated room member", async () => {
+    const { server, realtimeGateway } = createHarness();
+    const host = createWallet();
+    const outsider = createWallet();
+    const hostToken = await establishSession(server, host);
+    const outsiderToken = await establishSession(server, outsider);
+    await requestJson(server, "/api/rooms/create", {
+      token: hostToken,
+      body: { roomId: "room-realtime", stageId: "stage-1" }
+    });
+
+    const missingOrigin = await requestJson(server, "/api/rooms/realtime-ticket", {
+      token: hostToken,
+      body: { roomId: "room-realtime" }
+    });
+    const outsiderResult = await requestJson(server, "/api/rooms/realtime-ticket", {
+      token: outsiderToken,
+      origin: "https://game.test",
+      body: { roomId: "room-realtime" }
+    });
+    const issued = await requestJson(server, "/api/rooms/realtime-ticket", {
+      token: hostToken,
+      origin: "https://game.test",
+      body: { roomId: "room-realtime" }
+    });
+
+    expect(missingOrigin.response.status).toBe(403);
+    expect(outsiderResult.response.status).toBe(403);
+    expect(issued.response.status).toBe(201);
+    expect(issued.body).toMatchObject({ roomId: "room-realtime", peerId: "host", role: "host" });
+    expect(realtimeGateway.issueTicket).toHaveBeenCalledWith(expect.objectContaining({
+      roomId: "room-realtime",
+      member: expect.objectContaining({ walletPubkey: host.publicKey, role: "host" })
+    }));
+  });
+
+  it("submits selected room envelopes through the protected Game gateway", async () => {
+    const { server, communityGateway } = createHarness();
+    const host = createWallet();
+    const token = await establishSession(server, host);
+    await requestJson(server, "/api/rooms/create", {
+      token,
+      body: { roomId: "room-sources", stageId: "stage-1" }
+    });
+
+    const result = await requestJson(server, "/api/community/message-source-materials", {
+      token,
+      origin: "https://game.test",
+      body: { roomId: "room-sources", envelopeIds: ["message-1", "message-2"] }
+    });
+
+    expect(result.response.status).toBe(201);
+    expect(result.body.results).toHaveLength(2);
+    expect(communityGateway.submitMessageSourceMaterials).toHaveBeenCalledWith({
+      walletPubkey: host.publicKey,
+      roomId: "room-sources",
+      envelopeIds: ["message-1", "message-2"]
+    });
   });
 });

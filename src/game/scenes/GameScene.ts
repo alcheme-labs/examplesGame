@@ -131,9 +131,9 @@ import {
   type DemoCoopState
 } from "../multiplayer/demoCoopState";
 import {
-  createBrowserAlchemeRoomClaimProvider,
-  createBrowserAlchemeSourceSubmissionClaimProvider
+  createBrowserAlchemeRoomClaimProvider
 } from "../alcheme/browserClaims";
+import { createBrowserMessageSourceSubmitter } from "../alcheme/browserMessageSources";
 import { getBrowserAlchemeWallet } from "../alcheme/browserWallet";
 import { createBroadcastChannelTransport } from "../multiplayer/broadcastChannelTransport";
 import { createAlchemeRelayTransport } from "../multiplayer/alchemeRelayTransport";
@@ -144,6 +144,7 @@ import {
   type GuestAppliedSnapshotState
 } from "../multiplayer/gameSnapshot";
 import { createLiveKitDataTransport } from "../multiplayer/liveKitDataTransport";
+import { createWebSocketTransport } from "../multiplayer/webSocketTransport";
 import {
   COOP_PROTOCOL_VERSION,
   type CoopGameEntitySnapshot,
@@ -157,7 +158,7 @@ import {
   type CoopResultMessage,
   type CoopRunResult
 } from "../multiplayer/protocol";
-import type { CoopTransport } from "../multiplayer/transport";
+import type { CoopTransport, CoopTransportState } from "../multiplayer/transport";
 import {
   TEAM_REVIVE_REQUIRED_SECONDS,
   TEAM_REVIVE_RADIUS,
@@ -715,6 +716,7 @@ export class GameScene extends Phaser.Scene {
   private remotePlayerViews = new Map<string, RemotePlayerView>();
   private coopTransport: CoopTransport | null = null;
   private unsubscribeCoopTransport?: () => void;
+  private unsubscribeCoopTransportState?: () => void;
   private coopRelayMigrationPending = false;
   private coopRelayRetryMessages: PendingCoopRelayRetry[] = [];
   private coopInputSequence = 0;
@@ -4586,7 +4588,12 @@ export class GameScene extends Phaser.Scene {
         __debugBreakCoopDataChannelPublish: () => boolean;
         sendAlchemeChatMessage: (text: string) => Promise<void>;
         refreshAlchemeChat: () => Promise<void>;
-        submitAlchemeChatMessages: (envelopeIds: string[]) => Promise<Array<{ sourceMaterialId: number }>>;
+        submitAlchemeChatMessages: (envelopeIds: string[]) => Promise<Array<{
+          envelopeId: string;
+          sourceMaterialId: number;
+          circleId: number;
+          lifecycleStatus: string;
+        }>>;
         connectAlchemeWallet: () => Promise<void>;
         useMockVoice: () => Promise<void>;
         toggleVoiceMute: () => Promise<void>;
@@ -5611,7 +5618,6 @@ export class GameScene extends Phaser.Scene {
       const appRoomClaim = config.appRoomClaimEndpoint
         ? createBrowserAlchemeRoomClaimProvider(config.appRoomClaimEndpoint)
         : undefined;
-      const sourceSubmissionClaim = createBrowserAlchemeSourceSubmissionClaimProvider("/api/alcheme-source-submission-claim");
       const contributionGrant = () => isDiscussionContributionAuthorized() && config.parentCircleId
         ? {
             externalAppId,
@@ -5638,7 +5644,7 @@ export class GameScene extends Phaser.Scene {
         parentCircleId: config.parentCircleId,
         appRoomClaim,
         contributionGrant,
-        sourceSubmissionClaim,
+        messageSourceSubmitter: createBrowserMessageSourceSubmitter(),
         wallet
       });
       this.alchemeTextConnection = null;
@@ -5727,13 +5733,15 @@ export class GameScene extends Phaser.Scene {
 
   private async connectCoopSyncTransport() {
     const mode = this.getCoopTransportMode();
-    if ((mode !== "broadcast" && mode !== "livekit" && mode !== "relay") || this.demoCoopState.role === "solo") {
+    if ((mode !== "websocket" && mode !== "broadcast" && mode !== "livekit" && mode !== "relay") || this.demoCoopState.role === "solo") {
       return;
     }
 
     await this.disconnectCoopSyncTransport();
     let transport: CoopTransport | null = null;
-    if (mode === "livekit") {
+    if (mode === "websocket") {
+      transport = createWebSocketTransport({ roomId: this.getCoopMatchId() });
+    } else if (mode === "livekit") {
       transport = this.voiceConnection?.dataChannel
         ? createLiveKitDataTransport({ connection: this.voiceConnection })
         : await this.createAlchemeRelayCoopTransport();
@@ -5750,12 +5758,21 @@ export class GameScene extends Phaser.Scene {
     this.unsubscribeCoopTransport = this.coopTransport.subscribe((event) => {
       this.handleCoopTransportMessage(event.message);
     });
-    await this.coopTransport.connect(this.getCoopTopic()).catch(() => undefined);
+    this.unsubscribeCoopTransportState = this.coopTransport.subscribeState?.((state) => {
+      this.handleCoopTransportState(state);
+    });
+    if (mode === "websocket") {
+      await this.coopTransport.connect(this.getCoopTopic());
+    } else {
+      await this.coopTransport.connect(this.getCoopTopic()).catch(() => undefined);
+    }
   }
 
   private async disconnectCoopSyncTransport() {
     this.unsubscribeCoopTransport?.();
     this.unsubscribeCoopTransport = undefined;
+    this.unsubscribeCoopTransportState?.();
+    this.unsubscribeCoopTransportState = undefined;
     await this.coopTransport?.disconnect();
     this.coopTransport = null;
     this.coopRemoteInputs.clear();
@@ -5773,13 +5790,89 @@ export class GameScene extends Phaser.Scene {
   private async replaceCoopSyncTransport(nextTransport: CoopTransport) {
     this.unsubscribeCoopTransport?.();
     this.unsubscribeCoopTransport = undefined;
+    this.unsubscribeCoopTransportState?.();
+    this.unsubscribeCoopTransportState = undefined;
     const previousTransport = this.coopTransport;
     this.coopTransport = nextTransport;
     await previousTransport?.disconnect().catch(() => undefined);
     this.unsubscribeCoopTransport = nextTransport.subscribe((event) => {
       this.handleCoopTransportMessage(event.message);
     });
+    this.unsubscribeCoopTransportState = nextTransport.subscribeState?.((state) => {
+      this.handleCoopTransportState(state);
+    });
     await nextTransport.connect(this.getCoopTopic()).catch(() => undefined);
+  }
+
+  private handleCoopTransportState(state: CoopTransportState) {
+    if (state.identity && state.status === "connected") {
+      const previousLocalPeerId = this.demoCoopState.localPeerId;
+      const previousPlayers = new Map(this.demoCoopState.players.map((player) => [player.peerId, player]));
+      const peers = state.peers.some((peer) => peer.peerId === state.identity?.peerId)
+        ? state.peers
+        : [
+            ...state.peers,
+            {
+              peerId: state.identity.peerId,
+              role: state.identity.role,
+              displayName: state.identity.displayName
+            }
+          ];
+      const players = [...peers]
+        .sort((left, right) => Number(right.role === "host") - Number(left.role === "host") || left.peerId.localeCompare(right.peerId))
+        .slice(0, 3)
+        .map((peer, index) => {
+          const existing = previousPlayers.get(peer.peerId) ?? (
+            peer.peerId === state.identity?.peerId && previousLocalPeerId
+              ? previousPlayers.get(previousLocalPeerId)
+              : undefined
+          );
+          const isLocal = peer.peerId === state.identity?.peerId;
+          return {
+            peerId: peer.peerId,
+            role: peer.role,
+            slotIndex: index as 0 | 1 | 2,
+            displayName: peer.displayName,
+            ready: isLocal ? this.demoCoopState.localReady : existing?.ready ?? false,
+            connected: true,
+            connectionStatus: "online" as const,
+            isLocal
+          };
+        });
+      const remote = players.find((player) => !player.isLocal) ?? null;
+      this.demoCoopState = {
+        ...this.demoCoopState,
+        role: state.identity.role === "host" ? "host" : "guest",
+        roomId: state.identity.roomId,
+        hostPeerId: players.find((player) => player.role === "host")?.peerId ?? null,
+        localPeerId: state.identity.peerId,
+        players,
+        remoteReady: remote?.ready ?? false,
+        remoteConnected: Boolean(remote),
+        remoteDisplayName: remote?.displayName ?? null
+      };
+      this.updateCoopHud();
+      this.notifyCoopStateChanged();
+      return;
+    }
+
+    if (
+      (state.status === "failed" || state.status === "disconnected") &&
+      this.getCoopTransportMode() === "websocket" &&
+      this.demoCoopState.role !== "solo"
+    ) {
+      this.demoCoopState = resetDemoCoopRoom();
+      this.remoteTeamPlayers = [];
+      this.coopRemoteInputs.clear();
+      if (this.phase !== "menu") {
+        this.showMenu();
+      }
+      this.updateCoopHud();
+      this.notifyCoopStateChanged();
+      window.dispatchEvent(new CustomEvent("orbital-foundry:coop-transport-failed", {
+        detail: { reason: state.reason ?? "realtime-disconnected" }
+      }));
+    }
   }
 
   private publishCoopMessage(
@@ -6640,7 +6733,12 @@ export class GameScene extends Phaser.Scene {
   }
 
   private async connectDemoVoiceRoom() {
-    if (this.voiceActionPending || this.voiceConnection) {
+    if (this.voiceActionPending) {
+      return;
+    }
+
+    if (this.voiceConnection) {
+      await this.connectAlchemeTextRoom();
       return;
     }
 
@@ -6664,7 +6762,6 @@ export class GameScene extends Phaser.Scene {
           displayName: "Morrow"
         }) as DemoVoiceConnection;
       }
-      await this.connectAlchemeTextRoom(roomId);
       if (this.getCoopTransportMode() === "livekit" && this.demoCoopState.role !== "solo") {
         await this.connectCoopSyncTransport();
       }
@@ -6689,6 +6786,7 @@ export class GameScene extends Phaser.Scene {
       this.voiceActionPending = false;
       this.updateVoiceHud();
     }
+    await this.connectAlchemeTextRoom(roomId);
   }
 
   private failNextDemoVoiceJoin() {
@@ -6843,7 +6941,7 @@ export class GameScene extends Phaser.Scene {
     try {
       this.alchemeTextConnection = await this.alchemeTextAdapter.joinRoom({
         roomId,
-        displayName: "K-27",
+        displayName: this.demoCoopState.role === "guest" ? "Morrow" : "K-27",
         communicationSession: readCommunicationSession(this.voiceConnection)
       });
       this.alchemeTextSnapshot = this.alchemeTextConnection.getSnapshot();
@@ -6937,6 +7035,16 @@ export class GameScene extends Phaser.Scene {
       return {
         mode: "broadcast" as const,
         status: this.coopTransport?.status === "connected" ? "connected" as const : "idle" as const,
+        dataChannelStatus: "not-requested" as const
+      };
+    }
+
+    if (this.getCoopTransportMode() === "websocket") {
+      return {
+        mode: "websocket" as const,
+        status: this.coopTransport?.kind === "game-websocket" && this.coopTransport.status === "connected"
+          ? "connected" as const
+          : "unavailable" as const,
         dataChannelStatus: "not-requested" as const
       };
     }
@@ -8183,7 +8291,9 @@ function readCoopTransportModeFromBrowser() {
   }
 
   const mode = new URLSearchParams(window.location.search).get("coopTransport") ?? readLocalStorageValue("last-ignition.coopTransport");
-  return mode === "broadcast" || mode === "livekit" || mode === "relay" || mode === "shell" ? mode : "broadcast";
+  return mode === "websocket" || mode === "broadcast" || mode === "livekit" || mode === "relay" || mode === "shell"
+    ? mode
+    : "broadcast";
 }
 
 function readLocalStorageValue(key: string) {

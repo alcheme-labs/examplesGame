@@ -16,7 +16,7 @@ export interface AlchemeCommunityGatewayOptions {
   primaryCircleId: number;
   thinServer: Pick<
     ThinAppServer,
-    "createRoom" | "signSourceClaim" | "signSourceStatusClaim" | "signKnowledgeClaim"
+    "createRoom" | "getRoomMember" | "signSourceClaim" | "signSourceStatusClaim" | "signKnowledgeClaim"
   >;
   fetch?: typeof fetch;
   now?: () => number;
@@ -35,6 +35,12 @@ export interface SubmitCommunityPostInput {
   walletPubkey: string;
   text: string;
   clientPostId: string;
+}
+
+export interface SubmitMessageSourceMaterialsInput {
+  walletPubkey: string;
+  roomId: string;
+  envelopeIds: string[];
 }
 
 export function createAlchemeCommunityGateway(options: AlchemeCommunityGatewayOptions) {
@@ -73,6 +79,83 @@ export function createAlchemeCommunityGateway(options: AlchemeCommunityGatewayOp
       originRef,
       summaryText
     });
+  };
+
+  const submitMessageSourceMaterials = async (input: SubmitMessageSourceMaterialsInput) => {
+    const roomId = normalizeText(input.roomId, "source_room_id_required", 160);
+    options.thinServer.getRoomMember(roomId, input.walletPubkey);
+    const envelopeIds = normalizeEnvelopeIds(input.envelopeIds);
+    const roomKey = buildRoomKey(options, roomId);
+    const results: MessageSourceSubmissionResult["results"] = [];
+
+    for (const [index, envelopeId] of envelopeIds.entries()) {
+      try {
+        const existing = await fetchExistingSubmission(envelopeId, "communication_message");
+        if (existing) {
+          results.push({ envelopeId, ...existing, deduplicated: true });
+          continue;
+        }
+        const summaryText = `Last Ignition discussion message ${envelopeId}`.slice(0, 280);
+        const sourceSubmissionClaim = await options.thinServer.signSourceClaim({
+          appId: options.externalAppId,
+          roomKey,
+          originType: "communication_message",
+          originRef: envelopeId,
+          targetCircleId: options.primaryCircleId,
+          summaryText,
+          evidencePrivacyClass: "circle_only",
+          requestedLifecycleStatus: "submitted",
+          submittedByPubkey: input.walletPubkey
+        });
+        const submitted = await submitExternalProgramSourceMaterial({
+          apiBaseUrl,
+          appId: options.externalAppId,
+          fetch: upstreamFetch,
+          request: {
+            roomKey,
+            originType: "communication_message",
+            originRef: envelopeId,
+            targetCircleId: options.primaryCircleId,
+            summaryText,
+            evidencePrivacyClass: "circle_only",
+            requestedLifecycleStatus: "submitted",
+            submittedByPubkey: input.walletPubkey,
+            sourceSubmissionClaim
+          }
+        });
+        results.push({
+          ok: true,
+          envelopeId,
+          sourceMaterialId: submitted.sourceMaterialId,
+          lifecycleStatus: submitted.lifecycleStatus,
+          circleId: submitted.circleId,
+          originRef: envelopeId,
+          deduplicated: false
+        });
+      } catch (error) {
+        const candidate = error as { code?: unknown; message?: unknown } | null;
+        return {
+          ok: false as const,
+          roomId,
+          circleId: options.primaryCircleId,
+          results,
+          failure: {
+            envelopeId,
+            envelopeIndex: index,
+            code: typeof candidate?.code === "string" ? candidate.code : "message_source_submission_failed",
+            message: typeof candidate?.message === "string" ? candidate.message : "Message SourceMaterial submission failed."
+          }
+        };
+      }
+    }
+
+    return {
+      ok: true as const,
+      roomId,
+      circleId: options.primaryCircleId,
+      results,
+      failure: null
+    };
   };
 
   const fetchAcceptedKnowledge = async () => {
@@ -143,7 +226,7 @@ export function createAlchemeCommunityGateway(options: AlchemeCommunityGatewayOp
   }): Promise<CommunitySubmissionResult> {
     const roomId = ensureMemberRoom(input.walletPubkey, input.roomId);
     const roomKey = buildRoomKey(options, roomId);
-    const existing = await fetchExistingSubmission(input.originRef);
+    const existing = await fetchExistingSubmission(input.originRef, "external_summary");
     if (existing) {
       return { ...existing, deduplicated: true };
     }
@@ -184,13 +267,16 @@ export function createAlchemeCommunityGateway(options: AlchemeCommunityGatewayOp
     };
   }
 
-  async function fetchExistingSubmission(originRef: string): Promise<CommunitySubmissionResult | null> {
+  async function fetchExistingSubmission(
+    originRef: string,
+    originType: "communication_message" | "external_summary"
+  ): Promise<CommunitySubmissionResult | null> {
     const sourceMaterialStatusClaim = await options.thinServer.signSourceStatusClaim({
       appId: options.externalAppId,
-      originType: "external_summary",
+      originType,
       originRef
     });
-    const params = new URLSearchParams({ originType: "external_summary", originRef });
+    const params = new URLSearchParams({ originType, originRef });
     const response = await upstreamFetch(
       `${apiBaseUrl}/external-apps/${encodeURIComponent(options.externalAppId)}/source-materials/status?${params}`,
       {
@@ -234,9 +320,22 @@ export function createAlchemeCommunityGateway(options: AlchemeCommunityGatewayOp
   return {
     submitRunExperience,
     submitCommunityPost,
+    submitMessageSourceMaterials,
     fetchAcceptedKnowledge
   };
 }
+
+type MessageSourceSubmissionResult = {
+  roomId: string;
+  circleId: number;
+  results: Array<CommunitySubmissionResult & { envelopeId: string }>;
+  failure: null | {
+    envelopeId: string;
+    envelopeIndex: number;
+    code: string;
+    message: string;
+  };
+};
 
 interface CommunitySubmissionResult {
   ok: true;
@@ -286,6 +385,17 @@ function normalizeText(value: unknown, code: string, maxLength: number) {
     throw gatewayError(400, code, code);
   }
   return normalized;
+}
+
+function normalizeEnvelopeIds(value: unknown) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 10) {
+    throw gatewayError(400, "source_envelope_ids_invalid", "Select between 1 and 10 discussion messages.");
+  }
+  const envelopeIds = value.map((entry) => normalizeText(entry, "source_envelope_id_invalid", 200));
+  if (new Set(envelopeIds).size !== envelopeIds.length) {
+    throw gatewayError(400, "source_envelope_ids_duplicate", "Selected discussion messages must be unique.");
+  }
+  return envelopeIds;
 }
 
 function upstreamError(status: number, body: any, fallbackCode: string) {

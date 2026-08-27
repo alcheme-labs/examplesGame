@@ -136,6 +136,11 @@ export function createThinAppServer(options: ThinAppServerOptions) {
     return { left: true, roomId: room.roomId, closed: false, room: toPublicRoom(room) };
   };
 
+  const getRoomMember = (roomId: string, walletPubkey: string) => {
+    const member = requireRoomMember(rooms, roomId, walletPubkey, config.now());
+    return { ...member };
+  };
+
   const signRoomClaim = async (body: unknown) => {
     const input = readObject(body);
     assertAppAndRoomType(config, input.externalAppId, input.roomType);
@@ -230,6 +235,7 @@ export function createThinAppServer(options: ThinAppServerOptions) {
     createRoom,
     joinRoom,
     leaveRoom,
+    getRoomMember,
     signRoomClaim,
     signSourceClaim,
     signSourceStatusClaim,

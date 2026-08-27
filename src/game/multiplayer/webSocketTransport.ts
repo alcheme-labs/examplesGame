@@ -1,0 +1,255 @@
+import { readBrowserPlayerSessionToken } from "../alcheme/playerSession";
+import { decodeCoopMessage, encodeCoopMessage, type CoopMessage } from "./protocol";
+import type {
+  CoopTransport,
+  CoopTransportEvent,
+  CoopTransportHandler,
+  CoopTransportIdentity,
+  CoopTransportPeer,
+  CoopTransportState,
+  CoopTransportStatus
+} from "./transport";
+import {
+  GAME_REALTIME_PROTOCOL,
+  GAME_REALTIME_TICKET_PROTOCOL_PREFIX,
+  parseGameRealtimeControlMessage,
+  type GameRealtimeTicketResponse
+} from "./webSocketProtocol";
+
+interface WebSocketLike {
+  readonly readyState: number;
+  onopen: ((event: Event) => void) | null;
+  onmessage: ((event: MessageEvent<string>) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  onclose: ((event: CloseEvent) => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export function createWebSocketTransport(options: {
+  roomId: string;
+  fetch?: typeof fetch;
+  webSocketFactory?: (url: string, protocols: string[]) => WebSocketLike;
+  sessionToken?: () => string | null;
+}): CoopTransport {
+  const fetchImpl = options.fetch ?? fetch;
+  const webSocketFactory = options.webSocketFactory ?? ((url, protocols) => new WebSocket(url, protocols));
+  const sessionToken = options.sessionToken ?? readBrowserPlayerSessionToken;
+  let status: CoopTransportStatus = "idle";
+  let currentTopic = "";
+  let socket: WebSocketLike | null = null;
+  let identity: CoopTransportIdentity | null = null;
+  let peers: CoopTransportPeer[] = [];
+  let intentionalDisconnect = false;
+  const messageHandlers = new Set<CoopTransportHandler>();
+  const stateHandlers = new Set<(state: CoopTransportState) => void>();
+
+  const getState = (): CoopTransportState => ({
+    status,
+    identity: identity ? { ...identity } : null,
+    peers: peers.map((peer) => ({ ...peer }))
+  });
+
+  const notifyState = (reason?: string) => {
+    const state = { ...getState(), ...(reason ? { reason } : {}) };
+    for (const handler of stateHandlers) {
+      handler(state);
+    }
+  };
+
+  return {
+    kind: "game-websocket",
+    get status() {
+      return status;
+    },
+    async connect(topic: string) {
+      await disconnectSocket();
+      intentionalDisconnect = false;
+      currentTopic = topic;
+      status = "connecting";
+      notifyState();
+
+      const token = sessionToken();
+      if (!token) {
+        status = "failed";
+        notifyState("player-session-required");
+        throw new Error("player_session_required");
+      }
+      const response = await fetchImpl("/api/rooms/realtime-ticket", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ roomId: options.roomId })
+      });
+      const ticket = await readTicket(response, options.roomId);
+      identity = {
+        roomId: ticket.roomId,
+        peerId: ticket.peerId,
+        role: ticket.role,
+        displayName: ticket.role === "host" ? "K-27" : "Morrow"
+      };
+      const socketUrl = createSocketUrl(ticket.path);
+      const created = webSocketFactory(socketUrl, [
+        ticket.protocol,
+        `${GAME_REALTIME_TICKET_PROTOCOL_PREFIX}${ticket.ticket}`
+      ]);
+      socket = created;
+
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const fail = (error: Error) => {
+          if (!settled) {
+            settled = true;
+            reject(error);
+          }
+        };
+        created.onmessage = (event) => {
+          if (typeof event.data !== "string") {
+            return;
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(event.data);
+          } catch {
+            parsed = null;
+          }
+          const control = parseGameRealtimeControlMessage(parsed);
+          if (control?.type === "welcome") {
+            if (
+              control.roomId !== ticket.roomId ||
+              control.peerId !== ticket.peerId ||
+              control.role !== ticket.role
+            ) {
+              created.close(1008, "welcome-scope-mismatch");
+              fail(new Error("realtime_welcome_scope_mismatch"));
+              return;
+            }
+            identity = {
+              roomId: control.roomId,
+              peerId: control.peerId,
+              role: control.role,
+              displayName: control.displayName
+            };
+            status = "connected";
+            notifyState();
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+            return;
+          }
+          if (control?.type === "presence") {
+            if (control.roomId === options.roomId) {
+              peers = control.peers;
+              notifyState();
+            }
+            return;
+          }
+          if (control?.type === "room-closed") {
+            status = "disconnected";
+            notifyState(control.reason);
+            return;
+          }
+
+          const message = decodeCoopMessage(event.data);
+          if (!message || status !== "connected") {
+            return;
+          }
+          const transportEvent: CoopTransportEvent = {
+            topic: currentTopic,
+            message,
+            receivedAt: Date.now()
+          };
+          for (const handler of messageHandlers) {
+            handler(transportEvent);
+          }
+        };
+        created.onerror = () => {
+          if (status === "connecting") {
+            status = "failed";
+            notifyState("websocket-error");
+            fail(new Error("realtime_websocket_failed"));
+          }
+        };
+        created.onclose = (event) => {
+          socket = null;
+          peers = [];
+          if (!intentionalDisconnect) {
+            status = status === "connecting" ? "failed" : "disconnected";
+            notifyState(event.reason || `websocket-close-${event.code}`);
+            fail(new Error("realtime_websocket_closed"));
+          }
+        };
+      });
+    },
+    async publish(message: CoopMessage) {
+      if (status !== "connected" || !socket || socket.readyState !== 1) {
+        throw new Error("Co-op transport is not connected");
+      }
+      socket.send(encodeCoopMessage(message));
+    },
+    subscribe(handler: CoopTransportHandler) {
+      messageHandlers.add(handler);
+      return () => messageHandlers.delete(handler);
+    },
+    getState,
+    subscribeState(handler) {
+      stateHandlers.add(handler);
+      handler(getState());
+      return () => stateHandlers.delete(handler);
+    },
+    async disconnect() {
+      intentionalDisconnect = true;
+      await disconnectSocket();
+      currentTopic = "";
+      identity = null;
+      peers = [];
+      status = "disconnected";
+      notifyState();
+      messageHandlers.clear();
+      stateHandlers.clear();
+    }
+  };
+
+  async function disconnectSocket() {
+    if (!socket) {
+      return;
+    }
+    const active = socket;
+    socket = null;
+    active.close(1000, "client-disconnect");
+  }
+}
+
+async function readTicket(response: Response, roomId: string): Promise<GameRealtimeTicketResponse> {
+  const body = await response.json().catch(() => null) as Partial<GameRealtimeTicketResponse> & {
+    error?: unknown;
+    message?: unknown;
+  } | null;
+  if (!response.ok) {
+    const code = typeof body?.error === "string" ? body.error : "realtime_ticket_failed";
+    const message = typeof body?.message === "string" ? body.message : code;
+    throw Object.assign(new Error(message), { code, status: response.status });
+  }
+  if (
+    !body ||
+    typeof body.ticket !== "string" ||
+    typeof body.expiresAt !== "string" ||
+    body.roomId !== roomId ||
+    typeof body.peerId !== "string" ||
+    (body.role !== "host" && body.role !== "player") ||
+    typeof body.path !== "string" ||
+    body.protocol !== GAME_REALTIME_PROTOCOL
+  ) {
+    throw new Error("realtime_ticket_response_invalid");
+  }
+  return body as GameRealtimeTicketResponse;
+}
+
+function createSocketUrl(path: string) {
+  const url = new URL(path, window.location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.toString();
+}

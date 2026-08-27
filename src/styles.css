@@ -591,13 +591,26 @@ canvas {
 }
 
 .alcheme-chat-panel {
+  position: absolute;
+  right: clamp(14px, 2vw, 28px);
+  top: clamp(110px, 14vh, 150px);
+  bottom: auto;
+  z-index: 42;
   display: grid;
   gap: 10px;
-  margin-top: 14px;
+  width: min(420px, calc(100% - 28px));
+  margin: 0;
   padding: 14px;
   border: 1px solid rgba(140, 255, 200, 0.14);
   border-radius: 16px;
   background: rgba(4, 11, 18, 0.76);
+  backdrop-filter: blur(14px);
+}
+
+body[data-shell-mode="game"] .alcheme-chat-panel {
+  top: clamp(14px, 2vw, 28px);
+  max-height: min(54svh, 520px);
+  overflow: auto;
 }
 
 .alcheme-chat-head {
@@ -668,6 +681,35 @@ canvas {
 
 .alcheme-chat-draft[hidden] {
   display: none;
+}
+
+.alcheme-chat-source-receipts {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.alcheme-chat-source-receipts[hidden] {
+  display: none;
+}
+
+.alcheme-chat-source-receipt {
+  display: grid;
+  gap: 0.18rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid rgba(140, 255, 200, 0.22);
+  border-radius: 0.65rem;
+  background: rgba(7, 24, 28, 0.82);
+}
+
+.alcheme-chat-source-receipt strong {
+  color: var(--signal);
+}
+
+.alcheme-chat-source-receipt span,
+.alcheme-chat-source-receipt small {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 0.72rem;
 }
 
 .alcheme-chat-contributor {
