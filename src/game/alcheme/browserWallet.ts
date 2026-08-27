@@ -82,8 +82,26 @@ export function watchPhantomWalletLifecycle(onInvalidated: (reason: "accountChan
 }
 
 export function buildPhantomMobileBrowseUrl(currentUrl = window.location.href) {
-  const ref = encodeURIComponent(window.location.origin);
+  const ref = encodeURIComponent(new URL(currentUrl).origin);
   return `https://phantom.app/ul/browse/${encodeURIComponent(currentUrl)}?ref=${ref}`;
+}
+
+export function resolvePhantomMobileHandoffUrl(options: {
+  currentUrl?: string;
+  userAgent?: string;
+  providerAvailable?: boolean;
+} = {}) {
+  const currentUrl = options.currentUrl ?? window.location.href;
+  const userAgent = options.userAgent ?? navigator.userAgent;
+  const providerAvailable = options.providerAvailable ?? Boolean(readPhantomProvider());
+  if (
+    providerAvailable ||
+    !/Android|iPhone|iPad|iPod/i.test(userAgent) ||
+    isExplicitDevWalletAllowedForUrl(currentUrl)
+  ) {
+    return null;
+  }
+  return buildPhantomMobileBrowseUrl(currentUrl);
 }
 
 export function shortenWalletAddress(publicKey: string) {
@@ -102,6 +120,10 @@ function isExplicitDevWalletAllowed() {
   if (typeof window === "undefined") {
     return false;
   }
-  const params = new URLSearchParams(window.location.search);
-  return params.get("wallet") === "dev" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+  return isExplicitDevWalletAllowedForUrl(window.location.href);
+}
+
+function isExplicitDevWalletAllowedForUrl(value: string) {
+  const url = new URL(value);
+  return url.searchParams.get("wallet") === "dev" || url.hostname === "localhost" || url.hostname === "127.0.0.1";
 }

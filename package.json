@@ -17,6 +17,7 @@
     "build": "npm run build:client && npm run build:server",
     "build:client": "vite build",
     "build:server": "vite build --config vite.server.config.ts --ssr src/server/entry.ts --outDir dist-server",
+    "build:android-shell": "bash mobile/android-shell/build.sh",
     "preview": "node --env-file-if-exists=.env.local dist-server/entry.js",
     "preview:static": "vite preview",
     "alcheme:keygen": "node scripts/generate-alcheme-server-key.mjs",
@@ -24,6 +25,7 @@
     "alcheme:attest": "node --env-file-if-exists=.env.local scripts/generate-alcheme-server-proof.mjs --attest",
     "alcheme:readiness": "node --env-file-if-exists=.env.local scripts/verify-alcheme-demo-readiness.mjs",
     "test:release": "vitest run scripts/alcheme-demo-lib.test.mjs scripts/release-demo-rollback.test.mjs",
+    "test:mobile-shell": "node mobile/android-shell/verify-shell.mjs",
     "test": "vitest run",
     "test:alcheme:local": "node tests/web/alcheme_local_integration.mjs"
   },

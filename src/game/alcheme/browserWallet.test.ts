@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildPhantomMobileBrowseUrl,
   createBrowserAlchemeWallet,
   resetBrowserAlchemeWallet,
+  resolvePhantomMobileHandoffUrl,
   watchPhantomWalletLifecycle,
   type PhantomProvider
 } from "./browserWallet";
@@ -29,6 +31,31 @@ afterEach(() => {
 });
 
 describe("browser Alcheme wallet", () => {
+  it("hands an Android browser without a provider to Phantom while preserving the exact Game URL", () => {
+    const gameUrl = "https://game.example.com/room?invite=alpha";
+
+    expect(resolvePhantomMobileHandoffUrl({
+      currentUrl: gameUrl,
+      userAgent: "Mozilla/5.0 (Linux; Android 13) Mobile",
+      providerAvailable: false
+    })).toBe(buildPhantomMobileBrowseUrl(gameUrl));
+    expect(resolvePhantomMobileHandoffUrl({
+      currentUrl: gameUrl,
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)",
+      providerAvailable: false
+    })).toBeNull();
+    expect(resolvePhantomMobileHandoffUrl({
+      currentUrl: gameUrl,
+      userAgent: "Mozilla/5.0 (Linux; Android 13) Mobile",
+      providerAvailable: true
+    })).toBeNull();
+    expect(resolvePhantomMobileHandoffUrl({
+      currentUrl: "http://127.0.0.1:4173/?wallet=dev",
+      userAgent: "Mozilla/5.0 (Linux; Android 13) Mobile",
+      providerAvailable: false
+    })).toBeNull();
+  });
+
   it("uses Phantom and fails closed if the account changes before signing", async () => {
     const provider: PhantomProvider = {
       isPhantom: true,

@@ -11,6 +11,7 @@ import {
   buildPhantomMobileBrowseUrl,
   getBrowserAlchemeWallet,
   resetBrowserAlchemeWallet,
+  resolvePhantomMobileHandoffUrl,
   shortenWalletAddress,
   watchPhantomWalletLifecycle
 } from "./game/alcheme/browserWallet";
@@ -868,6 +869,12 @@ function setupBrowserWalletIdentity() {
   });
 
   connectButton.addEventListener("click", () => {
+    const phantomMobileUrl = resolvePhantomMobileHandoffUrl();
+    if (phantomMobileUrl) {
+      identity.textContent = activeLocale === "zh" ? "正在打开 Phantom…" : "Opening Phantom…";
+      window.location.assign(phantomMobileUrl);
+      return;
+    }
     connectButton.disabled = true;
     identity.textContent = activeLocale === "zh" ? "连接中…" : "Connecting…";
     void getBrowserWallet()
