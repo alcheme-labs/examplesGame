@@ -7,7 +7,7 @@ BUILD_TOOLS_VERSION="${ANDROID_BUILD_TOOLS_VERSION:-35.0.0}"
 PLATFORM_VERSION="${ANDROID_PLATFORM_VERSION:-35}"
 BUILD_TOOLS="$SDK_ROOT/build-tools/$BUILD_TOOLS_VERSION"
 ANDROID_JAR="$SDK_ROOT/platforms/android-$PLATFORM_VERSION/android.jar"
-SOURCE_FILE="$SCRIPT_DIR/app/src/main/java/site/alcheme/lastignition/shell/MainActivity.java"
+SOURCE_DIR="$SCRIPT_DIR/app/src/main/java/site/alcheme/lastignition/shell"
 RESOURCE_DIR="$SCRIPT_DIR/app/src/main/res"
 MANIFEST="$SCRIPT_DIR/AndroidManifest.xml"
 OUTPUT_DIR="$SCRIPT_DIR/build"
@@ -33,6 +33,7 @@ test -f "$ANDROID_JAR" || { echo "missing_android_platform=$ANDROID_JAR" >&2; ex
 command -v javac >/dev/null 2>&1 || { echo "missing_javac" >&2; exit 1; }
 command -v keytool >/dev/null 2>&1 || { echo "missing_keytool" >&2; exit 1; }
 command -v zip >/dev/null 2>&1 || { echo "missing_zip" >&2; exit 1; }
+command -v shasum >/dev/null 2>&1 || { echo "missing_shasum" >&2; exit 1; }
 
 mkdir -p "$WORK_DIR/classes" "$WORK_DIR/dex" "$WORK_DIR/generated" "$OUTPUT_DIR" "$LOCAL_DIR"
 
@@ -44,18 +45,17 @@ mkdir -p "$WORK_DIR/classes" "$WORK_DIR/dex" "$WORK_DIR/generated" "$OUTPUT_DIR"
   --java "$WORK_DIR/generated" \
   --min-sdk-version 26 \
   --target-sdk-version 35 \
-  --version-code 1 \
-  --version-name 0.1.0 \
+  --version-code 3 \
+  --version-name 0.3.0 \
   --auto-add-overlay \
   -R "$WORK_DIR/resources.zip"
 
 javac \
   -encoding UTF-8 \
-  -source 8 \
-  -target 8 \
+  --release 11 \
   -classpath "$ANDROID_JAR" \
   -d "$WORK_DIR/classes" \
-  "$SOURCE_FILE"
+  "$SOURCE_DIR/"*.java
 
 "$BUILD_TOOLS/d8" \
   --release \
@@ -64,7 +64,7 @@ javac \
   --output "$WORK_DIR/dex" \
   "$WORK_DIR/classes/site/alcheme/lastignition/shell/"*.class
 
-zip -q -j "$WORK_DIR/base.apk" "$WORK_DIR/dex/classes.dex"
+zip -q -j "$WORK_DIR/base.apk" "$WORK_DIR/dex/"classes*.dex
 "$BUILD_TOOLS/zipalign" -f -p 4 "$WORK_DIR/base.apk" "$WORK_DIR/aligned.apk"
 
 if ! test -f "$KEYSTORE"; then

@@ -1,6 +1,7 @@
 import type { WalletSigner } from "@alcheme/sdk/runtime/communication";
 
 import { createBrowserAlchemeDevWallet } from "../voice/alchemeVoiceRoomAdapter";
+import { readNativePhantomProvider } from "./nativePhantomWallet";
 
 export const PHANTOM_WALLET_INSTALL_URL = "https://phantom.com/download";
 
@@ -111,6 +112,10 @@ export function shortenWalletAddress(publicKey: string) {
 function readPhantomProvider(): PhantomProvider | null {
   if (typeof window === "undefined") {
     return null;
+  }
+  const nativeProvider = readNativePhantomProvider();
+  if (nativeProvider) {
+    return nativeProvider;
   }
   const provider = window.phantom?.solana ?? window.solana;
   return provider?.isPhantom ? provider : null;

@@ -4,13 +4,21 @@ This is a minimal native WebView shell for the live Game at
 `https://game-demo.alcheme.site/`. It contains no wallet, private key, or
 Alcheme server configuration.
 
-The WebView keeps only the canonical Game host in-app. Official
-`https://phantom.app/ul/...` links are handed directly to the installed
-`app.phantom` package so Android browser defaults cannot swallow the wallet
-handoff. Other HTTPS origins use ordinary Android `ACTION_VIEW`; non-HTTPS
-external links are rejected. Wallet approval therefore happens inside
-Phantom's supported mobile browser, where its provider is available. Solo play
-remains wallet-free.
+The WebView keeps only the canonical Game host in-app. Multiplayer wallet
+authorization and challenge signing reuse Alcheme's encrypted Phantom deeplink
+contract. The Web layer builds `phantom://v1/connect` and
+`phantom://v1/signMessage` requests; the shell opens the installed `app.phantom`
+package; Phantom returns to `lastignition://wallet/callback`; and the existing
+WebView receives and decrypts the callback. It does not use Phantom's
+`/ul/browse` route, so the Game does not move into Phantom's in-app browser.
+Other HTTPS origins use ordinary Android `ACTION_VIEW`; non-HTTPS external
+links are rejected. Solo play remains wallet-free.
+
+The native bridge is enabled only while the top-level WebView is on
+`https://game-demo.alcheme.site`, and accepts only Phantom `connect` and
+`signMessage` provider URLs. The encrypted Phantom session is stored in WebView
+local storage for silent restoration; no wallet private key, seed phrase, or
+Alcheme server configuration is stored in the APK.
 
 Build and verify with the checked-in Android SDK-only path:
 

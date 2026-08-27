@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.Window;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
@@ -21,15 +22,22 @@ import android.webkit.WebViewClient;
 import android.net.http.SslError;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 public final class MainActivity extends Activity {
     private static final String GAME_ORIGIN = "https://game-demo.alcheme.site";
     private static final String GAME_URL = GAME_ORIGIN + "/";
+    private static final String NATIVE_WALLET_CALLBACK_EVENT = "last-ignition:native-wallet-callback";
+    private static final String NATIVE_WALLET_URL_SCHEME = "lastignition";
+    private static final String NATIVE_WALLET_CALLBACK_HOST = "wallet";
+    private static final String NATIVE_WALLET_CALLBACK_PATH = "/callback";
     private static final String PHANTOM_ANDROID_PACKAGE = "app.phantom";
-    private static final String PHANTOM_DOWNLOAD_URL = "https://phantom.com/download";
     private static final int MICROPHONE_PERMISSION_REQUEST = 7001;
 
     private WebView webView;
     private PermissionRequest pendingAudioRequest;
+    private volatile boolean trustedGamePage;
+    private String pendingWalletCallbackUrl;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -37,12 +45,27 @@ public final class MainActivity extends Activity {
         configureWindow();
         webView = new WebView(this);
         configureWebView(webView);
+        webView.addJavascriptInterface(new NativeWalletBridge(), "LastIgnitionNativeBridge");
         setContentView(webView);
         if (savedInstanceState == null) {
             webView.loadUrl(GAME_URL);
         } else {
             webView.restoreState(savedInstanceState);
         }
+        handleWalletCallbackIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleWalletCallbackIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        flushPendingWalletCallback();
     }
 
     private void configureWindow() {
@@ -74,6 +97,17 @@ public final class MainActivity extends Activity {
 
         view.setBackgroundColor(Color.rgb(3, 12, 18));
         view.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView currentView, String url, android.graphics.Bitmap favicon) {
+                trustedGamePage = false;
+            }
+
+            @Override
+            public void onPageFinished(WebView currentView, String url) {
+                trustedGamePage = isTrustedGameUri(Uri.parse(url));
+                flushPendingWalletCallback();
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView currentView, WebResourceRequest request) {
                 return handleNavigation(request.getUrl());
@@ -125,26 +159,82 @@ public final class MainActivity extends Activity {
     private void openExternal(Uri uri) {
         Intent intent = new Intent(Intent.ACTION_VIEW, uri);
         intent.addCategory(Intent.CATEGORY_BROWSABLE);
-        if (isPhantomUniversalLink(uri)) {
-            intent.setPackage(PHANTOM_ANDROID_PACKAGE);
-        }
         try {
             startActivity(intent);
         } catch (ActivityNotFoundException error) {
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(PHANTOM_DOWNLOAD_URL)));
-            } catch (ActivityNotFoundException ignored) {
-                Toast.makeText(this, "Install Phantom to connect a wallet.", Toast.LENGTH_LONG).show();
-            }
+            Toast.makeText(this, "No app can open this link.", Toast.LENGTH_LONG).show();
         }
     }
 
-    private boolean isPhantomUniversalLink(Uri uri) {
+    private void handleWalletCallbackIntent(Intent intent) {
+        Uri data = intent == null ? null : intent.getData();
+        if (!isWalletCallback(data)) {
+            return;
+        }
+        pendingWalletCallbackUrl = data.toString();
+        flushPendingWalletCallback();
+    }
+
+    private boolean isWalletCallback(Uri uri) {
+        if (uri == null) {
+            return false;
+        }
         String path = uri.getPath();
-        return "https".equalsIgnoreCase(uri.getScheme())
-            && "phantom.app".equalsIgnoreCase(uri.getHost())
+        return NATIVE_WALLET_URL_SCHEME.equalsIgnoreCase(uri.getScheme())
+            && NATIVE_WALLET_CALLBACK_HOST.equalsIgnoreCase(uri.getHost())
             && path != null
-            && path.startsWith("/ul/");
+            && path.startsWith(NATIVE_WALLET_CALLBACK_PATH);
+    }
+
+    private void flushPendingWalletCallback() {
+        if (!trustedGamePage || pendingWalletCallbackUrl == null || webView == null) {
+            return;
+        }
+        String callbackUrl = pendingWalletCallbackUrl;
+        pendingWalletCallbackUrl = null;
+        String escapedUrl = JSONObject.quote(callbackUrl);
+        String script = "window.__LAST_IGNITION_NATIVE_WALLET_PENDING_CALLBACK_URL__="
+            + escapedUrl
+            + ";window.dispatchEvent(new CustomEvent('"
+            + NATIVE_WALLET_CALLBACK_EVENT
+            + "',{detail:{url:"
+            + escapedUrl
+            + "}}));";
+        runOnUiThread(() -> webView.evaluateJavascript(script, null));
+    }
+
+    private boolean isAllowedPhantomProviderUri(Uri uri) {
+        if (!"phantom".equalsIgnoreCase(uri.getScheme()) || !"v1".equalsIgnoreCase(uri.getHost())) {
+            return false;
+        }
+        String path = uri.getPath();
+        String redirectLink = uri.getQueryParameter("redirect_link");
+        if (!isWalletCallback(redirectLink == null ? null : Uri.parse(redirectLink))
+            || uri.getQueryParameter("dapp_encryption_public_key") == null) {
+            return false;
+        }
+        if ("/connect".equals(path)) {
+            return GAME_ORIGIN.equals(uri.getQueryParameter("app_url"))
+                && "devnet".equals(uri.getQueryParameter("cluster"));
+        }
+        return "/signMessage".equals(path)
+            && uri.getQueryParameter("nonce") != null
+            && uri.getQueryParameter("payload") != null;
+    }
+
+    private void openPhantomProviderUri(Uri uri) {
+        if (!isAllowedPhantomProviderUri(uri)) {
+            Toast.makeText(this, "Unsupported wallet request.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+        intent.addCategory(Intent.CATEGORY_BROWSABLE);
+        intent.setPackage(PHANTOM_ANDROID_PACKAGE);
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException error) {
+            Toast.makeText(this, "Install Phantom to connect a wallet.", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void handleWebPermissionRequest(PermissionRequest request) {
@@ -204,5 +294,24 @@ public final class MainActivity extends Activity {
         webView.stopLoading();
         webView.destroy();
         super.onDestroy();
+    }
+
+    private final class NativeWalletBridge {
+        @JavascriptInterface
+        public void postMessage(String payload) {
+            if (!trustedGamePage || payload == null || payload.trim().isEmpty()) {
+                return;
+            }
+            try {
+                JSONObject message = new JSONObject(payload);
+                if (!"openExternalUrl".equals(message.optString("type", ""))) {
+                    return;
+                }
+                Uri uri = Uri.parse(message.optString("url", ""));
+                runOnUiThread(() -> openPhantomProviderUri(uri));
+            } catch (Exception ignored) {
+                // Malformed bridge messages are rejected without opening another app.
+            }
+        }
     }
 }

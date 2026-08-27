@@ -33,7 +33,8 @@
     "@alcheme/sdk": "0.1.3-devnet.7",
     "bs58": "^6.0.0",
     "livekit-client": "^2.18.9",
-    "phaser": "^3.90.0"
+    "phaser": "^3.90.0",
+    "tweetnacl": "^1.0.3"
   },
   "devDependencies": {
     "@types/node": "^26.1.0",

@@ -860,8 +860,9 @@ function setupBrowserWalletIdentity() {
   }
 
   const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-  if (isMobile) {
-    installLink.href = buildPhantomMobileBrowseUrl();
+  const mobileHandoffUrl = isMobile ? resolvePhantomMobileHandoffUrl() : null;
+  if (mobileHandoffUrl) {
+    installLink.href = mobileHandoffUrl;
   }
   consent.checked = getLocalStorageValue("last-ignition.discussionContribution") === "enabled";
   consent.addEventListener("change", () => {
