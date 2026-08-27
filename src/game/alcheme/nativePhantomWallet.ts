@@ -235,7 +235,7 @@ export function resetNativePhantomProviderForTests() {
 
 function waitForCallback(requestId: string) {
   return new Promise<string>((resolve, reject) => {
-    let unsubscribe = () => undefined;
+    let unsubscribe: () => void = () => {};
     let settledBeforeSubscription = false;
     const timer = window.setTimeout(() => {
       unsubscribe();

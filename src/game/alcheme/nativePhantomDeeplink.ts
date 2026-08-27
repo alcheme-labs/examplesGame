@@ -10,7 +10,9 @@ export async function buildNativePhantomSignMessageRequestId(message: Uint8Array
   if (!(message instanceof Uint8Array) || !globalThis.crypto?.subtle) {
     throw nativePhantomError("native_wallet_crypto_unavailable", "Secure callback correlation is unavailable.");
   }
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", message));
+  const digestInput = new Uint8Array(message.byteLength);
+  digestInput.set(message);
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", digestInput.buffer));
   const hex = Array.from(digest, (value) => value.toString(16).padStart(2, "0")).join("");
   return `signMessage-${hex}`;
 }
