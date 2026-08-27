@@ -25,15 +25,33 @@ for (const [label, page] of [["host", hostPage], ["guest", guestPage]]) {
 
 try {
   await openMultiplayer(hostPage);
+  await assertChatHiddenUntilRoomEntry(hostPage, "host lobby before room creation");
   await hostPage.check("#discussion-contribution-consent");
   await hostPage.click("#room-create-button");
   await hostPage.waitForFunction(() => {
     const snapshot = window.__orbitalFoundry?.getSnapshot();
     return snapshot?.coop?.role === "host" && snapshot?.sync?.mode === "websocket" && snapshot?.sync?.status === "connected";
   });
+  await hostPage.waitForSelector("#alcheme-chat-form:not([hidden])");
   const roomId = await hostPage.$eval("#room-code-input", (input) => input.value);
 
   await openMultiplayer(guestPage, roomId);
+  await assertChatHiddenUntilRoomEntry(guestPage, "guest invite before joining");
+  const inviteUi = await guestPage.evaluate((activeRoomId) => ({
+    joinDisabled: document.querySelector("#room-join-button")?.disabled,
+    joinPrimary: document.querySelector("#room-join-button")?.classList.contains("is-primary"),
+    roomStatus: document.querySelector("#room-lobby-status")?.value,
+    roomCard: document.querySelector(`[data-room-id="${CSS.escape(activeRoomId)}"]`)?.textContent
+  }), roomId);
+  if (inviteUi.joinDisabled || !inviteUi.joinPrimary) {
+    throw new Error(`invite does not expose one primary Join Room action: ${JSON.stringify(inviteUi)}`);
+  }
+  if (!/tap Join Room|点击加入房间/i.test(inviteUi.roomStatus ?? "")) {
+    throw new Error(`invite status does not explain the next action: ${JSON.stringify(inviteUi)}`);
+  }
+  if (!/1\/3/.test(inviteUi.roomCard ?? "")) {
+    throw new Error(`live invite card does not show canonical host presence: ${JSON.stringify(inviteUi)}`);
+  }
   await guestPage.check("#discussion-contribution-consent");
   await guestPage.fill("#room-code-input", roomId);
   await guestPage.click("#room-join-button");
@@ -44,6 +62,32 @@ try {
       return snapshot?.coop?.players.length === 2 && snapshot?.sync?.mode === "websocket" && snapshot?.sync?.status === "connected";
     })
   ]);
+  await guestPage.waitForSelector("#alcheme-chat-form:not([hidden])");
+  const guestChatLayout = await guestPage.evaluate(() => {
+    const chat = document.querySelector("#alcheme-chat-form");
+    const controls = document.querySelector(".room-lobby-controls");
+    const lobbyGrid = document.querySelector(".room-lobby-grid");
+    if (!chat || !controls || !lobbyGrid) return null;
+    const chatRect = chat.getBoundingClientRect();
+    const controlsRect = controls.getBoundingClientRect();
+    const lobbyGridRect = lobbyGrid.getBoundingClientRect();
+    return {
+      position: getComputedStyle(chat).position,
+      followsControls: chatRect.top >= controlsRect.bottom,
+      precedesLobbyGrid: chatRect.bottom <= lobbyGridRect.top
+    };
+  });
+  if (
+    !guestChatLayout ||
+    guestChatLayout.position === "absolute" ||
+    !guestChatLayout.followsControls ||
+    !guestChatLayout.precedesLobbyGrid
+  ) {
+    throw new Error(`room chat still floats over the multiplayer lobby: ${JSON.stringify(guestChatLayout)}`);
+  }
+  await guestPage.waitForFunction((activeRoomId) => (
+    document.querySelector(`[data-room-id="${CSS.escape(activeRoomId)}"]`)?.textContent?.includes("2/3")
+  ), roomId);
 
   await hostPage.click("#room-ready-button");
   await guestPage.click("#room-ready-button");
@@ -82,6 +126,8 @@ try {
   if (!receiptText.includes("Circle 247") || !receiptText.includes("submitted") || !receiptText.includes("K-27") || !receiptText.includes("Morrow")) {
     throw new Error(`visible SourceMaterial receipts are incomplete: ${receiptText}`);
   }
+  await hostPage.screenshot({ path: `${artifactDir}/host-lobby.png`, fullPage: true });
+  await guestPage.screenshot({ path: `${artifactDir}/guest-lobby.png`, fullPage: true });
 
   await hostPage.click("#multiplayer-start-button");
   await guestPage.click("#multiplayer-start-button");
@@ -119,13 +165,40 @@ try {
   await hostPage.screenshot({ path: `${artifactDir}/host-game.png`, fullPage: true });
   await guestPage.screenshot({ path: `${artifactDir}/guest-game.png`, fullPage: true });
 
+  const spoofClose = await attemptThirdPlayerRoleSpoof(browser, roomId);
+  if (spoofClose.code !== 1008 || spoofClose.reason !== "message-scope-forbidden") {
+    throw new Error(`guest role spoof was not rejected: ${JSON.stringify(spoofClose)}`);
+  }
   await hostPage.close();
   await guestPage.waitForFunction(() => (
     document.body.dataset.shellMode === "multiplayer-prep" &&
     window.__orbitalFoundry?.getSnapshot().coop?.role === "solo" &&
     document.querySelector("#room-lobby-status")?.value?.includes("host-disconnected")
   ));
-  const spoofClose = await guestPage.evaluate(async (activeRoomId) => {
+  await guestPage.waitForFunction(async (closedRoomId) => {
+    const response = await fetch("/api/rooms");
+    if (!response.ok) return false;
+    const body = await response.json();
+    return !body.rooms?.some((room) => room.roomId === closedRoomId);
+  }, roomId);
+  console.log(JSON.stringify({
+    ok: true,
+    roomId,
+    hostPeerId: hostSnapshot.coop.localPeerId,
+    guestPeerId: guestSnapshot.coop.localPeerId,
+    sourceMaterialIds: roomSources.map((source) => source.id),
+    hostDisconnectFailedClosed: true,
+    hostDisconnectRemovedRoom: true,
+    guestRoleSpoofClose: spoofClose
+  }, null, 2));
+} finally {
+  await hostContext.close();
+  await guestContext.close();
+  await browser.close();
+}
+
+async function attemptGuestRoleSpoof(page, roomId) {
+  return page.evaluate(async (activeRoomId) => {
     const token = sessionStorage.getItem("last-ignition.playerSessionToken");
     const response = await fetch("/api/rooms/realtime-ticket", {
       method: "POST",
@@ -170,22 +243,22 @@ try {
       socket.addEventListener("error", () => undefined);
     });
   }, roomId);
-  if (spoofClose.code !== 1008 || spoofClose.reason !== "message-scope-forbidden") {
-    throw new Error(`guest role spoof was not rejected: ${JSON.stringify(spoofClose)}`);
+}
+
+async function attemptThirdPlayerRoleSpoof(activeBrowser, roomId) {
+  const context = await activeBrowser.newContext({ viewport });
+  const page = await context.newPage();
+  try {
+    await openMultiplayer(page, roomId);
+    await page.click("#room-join-button");
+    await page.waitForFunction(() => {
+      const snapshot = window.__orbitalFoundry?.getSnapshot();
+      return snapshot?.coop?.role === "guest" && snapshot?.sync?.status === "connected";
+    });
+    return await attemptGuestRoleSpoof(page, roomId);
+  } finally {
+    await context.close();
   }
-  console.log(JSON.stringify({
-    ok: true,
-    roomId,
-    hostPeerId: hostSnapshot.coop.localPeerId,
-    guestPeerId: guestSnapshot.coop.localPeerId,
-    sourceMaterialIds: roomSources.map((source) => source.id),
-    hostDisconnectFailedClosed: true,
-    guestRoleSpoofClose: spoofClose
-  }, null, 2));
-} finally {
-  await hostContext.close();
-  await guestContext.close();
-  await browser.close();
 }
 
 async function openMultiplayer(page, roomId = null) {
@@ -198,4 +271,10 @@ async function openMultiplayer(page, roomId = null) {
     await page.click("#start-multiplayer-button");
   }
   await page.waitForSelector("#multiplayer-prep-screen:not([hidden])");
+}
+
+async function assertChatHiddenUntilRoomEntry(page, label) {
+  if (!await page.locator("#alcheme-chat-form").isHidden()) {
+    throw new Error(`${label}: Alcheme room text must not cover the lobby before room entry`);
+  }
 }

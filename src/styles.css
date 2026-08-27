@@ -584,6 +584,14 @@ body::before {
   background: rgba(7, 15, 24, 0.78);
 }
 
+#room-join-button.is-primary:not(:disabled) {
+  border-color: rgba(255, 199, 92, 0.9);
+  background: linear-gradient(135deg, rgba(255, 165, 78, 0.96), rgba(255, 210, 111, 0.96));
+  color: #071018;
+  box-shadow: 0 0 0 1px rgba(255, 199, 92, 0.18), 0 10px 24px rgba(255, 165, 78, 0.14);
+  font-weight: 800;
+}
+
 canvas {
   display: block;
   width: 100%;
@@ -605,6 +613,16 @@ canvas {
   border-radius: 16px;
   background: rgba(4, 11, 18, 0.76);
   backdrop-filter: blur(14px);
+}
+
+body[data-shell-mode="multiplayer-prep"] .alcheme-chat-panel {
+  position: relative;
+  inset: auto;
+  z-index: 1;
+  width: 100%;
+  max-height: none;
+  margin: 0;
+  overflow: visible;
 }
 
 body[data-shell-mode="game"] .alcheme-chat-panel {

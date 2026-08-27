@@ -135,6 +135,7 @@ const LANDING_COPY = {
       joinRoom: "Join",
       roomCodeLabel: "Code",
       playersLabel: "players",
+      playersUnknown: "players unverified",
       sourceLocal: "local",
       sourceInvite: "invite",
       sourceRemote: "remote",
@@ -159,7 +160,12 @@ const LANDING_COPY = {
       offline: "offline",
       open: "open",
       connecting: "Connecting to game service",
-      serviceFailed: "Unable to enter this room"
+      serviceFailed: "Unable to enter this room",
+      inviteReady: "Invite found — tap Join Room",
+      inviteUnavailable: "Room is offline or the invite expired. Ask the host to create a new room.",
+      waitingForPlayers: "Waiting for another player",
+      readyPrompt: "Squad connected — every player taps Ready",
+      enterRunPrompt: "Squad ready — tap Enter Run above"
     },
     community: {
       kicker: "Alcheme Circle",
@@ -280,6 +286,7 @@ const LANDING_COPY = {
       joinRoom: "加入",
       roomCodeLabel: "房间码",
       playersLabel: "人",
+      playersUnknown: "人数待确认",
       sourceLocal: "本地",
       sourceInvite: "邀请",
       sourceRemote: "远端",
@@ -304,7 +311,12 @@ const LANDING_COPY = {
       offline: "离线",
       open: "空位",
       connecting: "正在连接游戏服务",
-      serviceFailed: "无法进入该房间"
+      serviceFailed: "无法进入该房间",
+      inviteReady: "邀请有效——点击加入房间",
+      inviteUnavailable: "房间已离线或邀请已失效，请让房主重新创建房间。",
+      waitingForPlayers: "等待另一名玩家加入",
+      readyPrompt: "队伍已连接——所有玩家点击准备",
+      enterRunPrompt: "队伍已准备——点击上方进入闯关"
     },
     community: {
       kicker: "Alcheme 圈层",
@@ -1121,6 +1133,8 @@ function setupRoomLobbyPanel() {
   let directory: RoomDirectory = localDirectory;
   let roomDirectoryReady: Promise<RoomDirectory> | null = null;
   let roomConnectionNotice: string | null = null;
+  let roomOperationPending = false;
+  let unavailableRoomId: string | null = null;
   const initialRoomId = readRoomCodeFromUrl();
   if (initialRoomId) {
     roomCodeInput.value = initialRoomId;
@@ -1143,6 +1157,9 @@ function setupRoomLobbyPanel() {
   });
   roomCodeInput.addEventListener("input", () => {
     setRoomCodeError(null);
+    roomConnectionNotice = null;
+    unavailableRoomId = null;
+    renderRoomLobby();
   });
   roomCodeInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -1190,6 +1207,7 @@ function setupRoomLobbyPanel() {
     }
     roomCodeInput.value = button.dataset.roomId ?? "";
     setRoomCodeError(null);
+    unavailableRoomId = null;
     void enterRoom("guest", roomCodeInput.value);
   });
   window.addEventListener("orbital-foundry:coop-state-change", renderRoomLobby);
@@ -1202,6 +1220,7 @@ function setupRoomLobbyPanel() {
 
   window.setInterval(renderRoomLobby, 900);
   renderRoomLobby();
+  void ensureRoomDirectoryReady().then(renderRoomLobby).catch(() => renderRoomLobby());
 
   function ensureRoomDirectoryReady() {
     if (!roomDirectoryReady) {
@@ -1227,6 +1246,7 @@ function setupRoomLobbyPanel() {
     setRoomCodeError(null);
     setRoomButtonsDisabled(true);
     roomConnectionNotice = null;
+    unavailableRoomId = null;
     roomStatus.value = copy.room.connecting;
     try {
       await getBrowserWallet();
@@ -1255,10 +1275,19 @@ function setupRoomLobbyPanel() {
       } else {
         await window.__orbitalFoundry.joinCoopRoom();
       }
+      await directory.refreshRemoteRooms();
       roomConnectionNotice = null;
+      unavailableRoomId = null;
     } catch (error) {
-      const message = error instanceof Error ? error.message : copy.room.serviceFailed;
-      roomConnectionNotice = `${copy.room.serviceFailed}: ${message}`;
+      const candidate = error as { code?: unknown; message?: unknown } | null;
+      if (role === "guest" && candidate?.code === "room_not_found") {
+        directory.forgetRoom(roomId);
+        roomConnectionNotice = copy.room.inviteUnavailable;
+        unavailableRoomId = roomId;
+      } else {
+        const message = typeof candidate?.message === "string" ? candidate.message : copy.room.serviceFailed;
+        roomConnectionNotice = `${copy.room.serviceFailed}: ${message}`;
+      }
     } finally {
       setRoomButtonsDisabled(false);
       renderRoomLobby();
@@ -1293,7 +1322,14 @@ function setupRoomLobbyPanel() {
     roomRefreshButton.disabled = true;
     try {
       await ensureRoomDirectoryReady();
-      await directory.refreshRemoteRooms();
+      const refreshed = await directory.refreshRemoteRooms();
+      const activeRoomId = normalizeRoomCodeInput(roomCodeInput.value);
+      if (activeRoomId && refreshed.rooms.some((room) => (
+        room.roomId === activeRoomId && typeof room.playerCount === "number"
+      ))) {
+        unavailableRoomId = null;
+        roomConnectionNotice = null;
+      }
     } finally {
       roomRefreshButton.disabled = false;
       renderRoomLobby();
@@ -1309,15 +1345,41 @@ function setupRoomLobbyPanel() {
     const roomDirectorySnapshot = directory.listRooms();
     const activeRoomId = coop?.roomId ?? normalizeRoomCodeInput(roomCodeInput.value);
     const inRoom = Boolean(coop && coop.role !== "solo" && coop.roomId);
+    const targetRoom = activeRoomId
+      ? roomDirectorySnapshot.rooms.find((room) => room.roomId === activeRoomId)
+      : null;
+    const targetUnavailable = Boolean(
+      !inRoom &&
+      activeRoomId &&
+      (unavailableRoomId === activeRoomId || (
+        roomDirectorySnapshot.remoteListStatus === "available" &&
+        targetRoom?.source === "invite" &&
+        typeof targetRoom.playerCount !== "number"
+      ))
+    );
     const modeLabel = getSyncModeLabel(sync);
     const roomCapacity = coop?.capacity ?? 3;
     const playerCount = coop?.players.length ?? 0;
 
+    const roomProgress = inRoom
+      ? playerCount < 2
+        ? copy.room.waitingForPlayers
+        : coop?.launchReady
+          ? copy.room.enterRunPrompt
+          : copy.room.readyPrompt
+      : null;
     roomStatus.value = roomConnectionNotice ?? (inRoom
-      ? `${modeLabel} • ${coop?.roomId} • ${playerCount}/${roomCapacity}`
-      : `${modeLabel} • ${roomDirectorySnapshot.remoteListStatus === "available" ? copy.room.open : copy.room.remoteUnavailable}`);
+      ? `${modeLabel} • ${coop?.roomId} • ${playerCount}/${roomCapacity} • ${roomProgress}`
+      : targetUnavailable
+        ? copy.room.inviteUnavailable
+        : activeRoomId
+          ? `${copy.room.inviteReady} • ${activeRoomId}`
+          : `${modeLabel} • ${roomDirectorySnapshot.remoteListStatus === "available" ? copy.room.open : copy.room.remoteUnavailable}`);
     roomDirectoryStatus.textContent = roomDirectorySnapshot.remoteListStatus === "available" ? "" : copy.room.remoteUnavailable;
     roomCopyButton.disabled = !activeRoomId;
+    roomCreateButton.disabled = roomOperationPending || inRoom;
+    roomJoinButton.disabled = roomOperationPending || inRoom || !activeRoomId || targetUnavailable;
+    roomJoinButton.classList.toggle("is-primary", !roomJoinButton.disabled && !inRoom);
     roomReadyButton.disabled = !inRoom;
     roomLeaveButton.disabled = !inRoom;
     roomStartButton.hidden = !coop?.launchReady;
@@ -1413,13 +1475,14 @@ function setupRoomLobbyPanel() {
     return rooms
       .map(
         (room) => {
-          const playerCount = typeof room.playerCount === "number" ? room.playerCount : 0;
-          const playerRange = `${playerCount}/${room.playerLimit}`;
+          const playerRange = typeof room.playerCount === "number"
+            ? `${room.playerCount}/${room.playerLimit} ${copy.room.playersLabel}`
+            : copy.room.playersUnknown;
           const sourceLabel = getRoomSourceLabel(room);
           return `
           <button type="button" class="room-list-item" data-room-id="${escapeHtml(room.roomId)}">
             <span class="room-list-title">${escapeHtml(room.label)}</span>
-            <small class="room-list-meta">${escapeHtml(playerRange)} ${escapeHtml(copy.room.playersLabel)} • ${escapeHtml(sourceLabel)}</small>
+            <small class="room-list-meta">${escapeHtml(playerRange)} • ${escapeHtml(sourceLabel)}</small>
             <small class="room-list-code">${escapeHtml(copy.room.roomCodeLabel)} ${escapeHtml(room.roomId)}</small>
             <strong>${escapeHtml(copy.room.joinRoom)}</strong>
           </button>
@@ -1482,7 +1545,7 @@ function setupRoomLobbyPanel() {
       room.label,
       room.roomId,
       getRoomSourceLabel(room),
-      typeof room.playerCount === "number" ? `${room.playerCount}/${room.playerLimit}` : `0/${room.playerLimit}`
+      typeof room.playerCount === "number" ? `${room.playerCount}/${room.playerLimit}` : copy.room.playersUnknown
     ].join(" "));
     return haystack.includes(searchTerm);
   }
@@ -1517,6 +1580,7 @@ function setupRoomLobbyPanel() {
   }
 
   function setRoomButtonsDisabled(disabled: boolean) {
+    roomOperationPending = disabled;
     roomCreateButton.disabled = disabled;
     roomJoinButton.disabled = disabled;
     roomSoloButton.disabled = disabled;
@@ -1986,6 +2050,8 @@ function setupMobileControls() {
 
 function setupAlchemeChatPanel() {
   const form = document.querySelector<HTMLFormElement>("#alcheme-chat-form");
+  const shell = document.querySelector<HTMLElement>("#mobile-game-shell");
+  const multiplayerScreen = document.querySelector<HTMLElement>("#multiplayer-prep-screen");
   const input = document.querySelector<HTMLInputElement>("#alcheme-chat-input");
   const submitButton = document.querySelector<HTMLButtonElement>("#alcheme-chat-form button[type='submit']");
   const status = document.querySelector<HTMLOutputElement>("#alcheme-chat-status");
@@ -1995,11 +2061,13 @@ function setupAlchemeChatPanel() {
   const submitSelection = document.querySelector<HTMLButtonElement>("#alcheme-chat-submit-selection");
   const sourceReceipts = document.querySelector<HTMLDivElement>("#alcheme-chat-source-receipts");
 
-  if (!form || !input || !submitButton || !status || !log || !draft || !contributors || !submitSelection || !sourceReceipts) {
+  if (!form || !shell || !multiplayerScreen || !input || !submitButton || !status || !log || !draft || !contributors || !submitSelection || !sourceReceipts) {
     return;
   }
 
   const chatForm = form;
+  const chatShell = shell;
+  const chatMultiplayerScreen = multiplayerScreen;
   const chatInput = input;
   const chatSubmitButton = submitButton;
   const chatStatus = status;
@@ -2107,6 +2175,15 @@ function setupAlchemeChatPanel() {
     const chat = window.__orbitalFoundry?.getSnapshot().chat ?? null;
     const isDisabled = !chat || chat.status === "disabled";
     const chatUiEnabled = isChatPanelEnabled();
+    const shouldPlaceInLobby = document.body.dataset.shellMode === "multiplayer-prep" && chatUiEnabled;
+    const lobbyGrid = chatMultiplayerScreen.querySelector<HTMLElement>(".room-lobby-grid");
+    if (shouldPlaceInLobby && lobbyGrid) {
+      if (chatForm.parentElement !== lobbyGrid.parentElement || chatForm.nextElementSibling !== lobbyGrid) {
+        lobbyGrid.before(chatForm);
+      }
+    } else if (chatForm.parentElement !== chatShell) {
+      chatShell.append(chatForm);
+    }
     chatForm.hidden = !chatUiEnabled;
     chatInput.disabled = isDisabled || chat.status === "connecting";
     chatSubmitButton.disabled = isDisabled || chat.status === "connecting";
@@ -2192,7 +2269,7 @@ function setupAlchemeChatPanel() {
 function isChatPanelEnabled() {
   const mode = document.body.dataset.shellMode;
   const role = window.__orbitalFoundry?.getSnapshot().coop?.role;
-  return mode === "multiplayer-prep" || (mode === "game" && role !== "solo");
+  return role !== "solo" && (mode === "multiplayer-prep" || mode === "game");
 }
 
 function syncLocaleFromGame() {
