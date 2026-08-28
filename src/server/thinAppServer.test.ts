@@ -136,21 +136,6 @@ describe("thin app server", () => {
     expect(listed.json.rooms).toEqual([]);
   });
 
-  it("closes the canonical room after its connected host disappears", async () => {
-    const { server } = createServer();
-    await requestJson(server, "/api/rooms/create", {
-      roomId: "room-alpha",
-      hostWalletPubkey: "wallet-host",
-      stageId: "restore-ring"
-    });
-
-    expect(server.closeRoomForHost("room-alpha", "wallet-outsider")).toBe(false);
-    expect(server.listRooms()).toHaveLength(1);
-    expect(server.closeRoomForHost("room-alpha", "wallet-host")).toBe(true);
-    expect(server.closeRoomForHost("room-alpha", "wallet-host")).toBe(false);
-    expect(server.listRooms()).toEqual([]);
-  });
-
   it("signs appRoomClaim only for known room members or the directory room", async () => {
     const { server } = createServer();
     await requestJson(server, "/api/rooms/create", {

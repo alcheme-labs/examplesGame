@@ -179,8 +179,23 @@ try {
     const response = await fetch("/api/rooms");
     if (!response.ok) return false;
     const body = await response.json();
-    return !body.rooms?.some((room) => room.roomId === closedRoomId);
+    return body.rooms?.some((room) => room.roomId === closedRoomId);
   }, roomId);
+  const returnedHostPage = await hostContext.newPage();
+  await openMultiplayer(returnedHostPage, roomId);
+  await returnedHostPage.click("#room-join-button");
+  await returnedHostPage.waitForFunction(() => {
+    const snapshot = window.__orbitalFoundry?.getSnapshot();
+    return snapshot?.coop?.role === "host" && snapshot?.sync?.status === "connected";
+  });
+  await guestPage.click("#room-join-button");
+  await Promise.all([
+    returnedHostPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().coop?.players.length === 2),
+    guestPage.waitForFunction(() => {
+      const snapshot = window.__orbitalFoundry?.getSnapshot();
+      return snapshot?.coop?.role === "guest" && snapshot?.coop?.players.length === 2;
+    })
+  ]);
   console.log(JSON.stringify({
     ok: true,
     roomId,
@@ -188,7 +203,8 @@ try {
     guestPeerId: guestSnapshot.coop.localPeerId,
     sourceMaterialIds: roomSources.map((source) => source.id),
     hostDisconnectFailedClosed: true,
-    hostDisconnectRemovedRoom: true,
+    hostDisconnectRetainedRoom: true,
+    hostReconnectedBeforeRoomExpiry: true,
     guestRoleSpoofClose: spoofClose
   }, null, 2));
 } finally {

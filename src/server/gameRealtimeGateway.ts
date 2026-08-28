@@ -30,7 +30,6 @@ export interface GameRealtimeGatewayOptions {
   now?: () => number;
   randomToken?: () => string;
   ticketTtlMs?: number;
-  onHostDisconnected?: (input: { roomId: string; walletPubkey: string }) => void;
 }
 
 interface StoredTicket {
@@ -202,10 +201,6 @@ export function createGameRealtimeGateway(options: GameRealtimeGatewayOptions) {
           remaining.socket.close(4002, "host-disconnected");
         }
         peers.clear();
-        options.onHostDisconnected?.({
-          roomId: identity.roomId,
-          walletPubkey: identity.walletPubkey
-        });
       }
       if (peers.size === 0) {
         roomPeers.delete(identity.roomId);

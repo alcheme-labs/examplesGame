@@ -56,12 +56,7 @@ export function createGameRuntimeConfig(env: NodeJS.ProcessEnv = process.env): G
     primaryCircleId,
     thinServer
   });
-  const realtimeGateway = createGameRealtimeGateway({
-    publicOrigin,
-    onHostDisconnected: ({ roomId, walletPubkey }) => {
-      thinServer.closeRoomForHost(roomId, walletPubkey);
-    }
-  });
+  const realtimeGateway = createGameRealtimeGateway({ publicOrigin });
   const publicConfig: GamePublicConfig = {
     alcheme: {
       enabled: true,

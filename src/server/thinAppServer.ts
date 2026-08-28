@@ -136,17 +136,6 @@ export function createThinAppServer(options: ThinAppServerOptions) {
     return { left: true, roomId: room.roomId, closed: false, room: toPublicRoom(room) };
   };
 
-  const closeRoomForHost = (roomIdValue: unknown, walletPubkeyValue: unknown) => {
-    const roomId = normalizeRequiredRoomId(roomIdValue);
-    const walletPubkey = readRequiredString(walletPubkeyValue, "walletPubkey");
-    const room = rooms.get(roomId);
-    if (!room || room.hostWalletPubkey !== walletPubkey) {
-      return false;
-    }
-    rooms.delete(roomId);
-    return true;
-  };
-
   const getRoomMember = (roomId: string, walletPubkey: string) => {
     const member = requireRoomMember(rooms, roomId, walletPubkey, config.now());
     return { ...member };
@@ -246,7 +235,6 @@ export function createThinAppServer(options: ThinAppServerOptions) {
     createRoom,
     joinRoom,
     leaveRoom,
-    closeRoomForHost,
     getRoomMember,
     signRoomClaim,
     signSourceClaim,
