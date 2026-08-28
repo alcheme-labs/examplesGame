@@ -13,12 +13,19 @@ await mkdir(artifactDir, { recursive: true });
 const browser = await chromium.launch({ headless: true });
 const hostContext = await browser.newContext({ viewport });
 const guestContext = await browser.newContext({ viewport });
+await hostContext.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(gameUrl).origin });
 const hostPage = await hostContext.newPage();
 const guestPage = await guestContext.newPage();
 const errors = [];
+let expectedChatFailureConsoleErrors = 0;
 for (const [label, page] of [["host", hostPage], ["guest", guestPage]]) {
   page.on("console", (message) => {
-    if (message.type() === "error") errors.push(`${label}: ${message.text()}`);
+    if (message.type() !== "error") return;
+    if (expectedChatFailureConsoleErrors > 0 && message.text().includes("503")) {
+      expectedChatFailureConsoleErrors -= 1;
+      return;
+    }
+    errors.push(`${label}: ${message.text()}`);
   });
   page.on("pageerror", (error) => errors.push(`${label}: ${error.message}`));
 }
@@ -35,7 +42,34 @@ try {
   await hostPage.waitForSelector("#alcheme-chat-form:not([hidden])");
   const roomId = await hostPage.$eval("#room-code-input", (input) => input.value);
 
-  await openMultiplayer(guestPage, roomId);
+  await hostPage.reload({ waitUntil: "networkidle" });
+  await hostPage.waitForFunction(() => {
+    const snapshot = window.__orbitalFoundry?.getSnapshot();
+    return (
+      document.body.dataset.shellMode === "multiplayer-prep" &&
+      snapshot?.coop?.role === "host" &&
+      snapshot?.sync?.mode === "websocket" &&
+      snapshot?.sync?.status === "connected"
+    );
+  });
+  if (await hostPage.inputValue("#room-code-input") !== roomId) {
+    throw new Error("foreground restore lost the shared room invite");
+  }
+
+  await hostPage.click("#room-copy-button");
+  const copiedInvite = await hostPage.evaluate(() => navigator.clipboard.readText());
+  const copiedInviteUrl = new URL(copiedInvite);
+  if (copiedInviteUrl.searchParams.get("alchemeRoomId") !== roomId) {
+    throw new Error(`copied invite lost the room id: ${copiedInvite}`);
+  }
+  if (
+    copiedInviteUrl.searchParams.get("alchemeApi")?.includes("127.0.0.1:4000") ||
+    copiedInviteUrl.searchParams.get("coopTransport") === "relay"
+  ) {
+    throw new Error(`copied production invite contains development transport config: ${copiedInvite}`);
+  }
+
+  await openMultiplayer(guestPage, null, copiedInvite);
   await assertChatHiddenUntilRoomEntry(guestPage, "guest invite before joining");
   const inviteUi = await guestPage.evaluate((activeRoomId) => ({
     joinDisabled: document.querySelector("#room-join-button")?.disabled,
@@ -63,20 +97,30 @@ try {
     })
   ]);
   await guestPage.waitForSelector("#alcheme-chat-form:not([hidden])");
+  for (const page of [hostPage, guestPage]) {
+    if (!await page.locator("#discussion-contribution-consent").isDisabled() || !await page.locator("#discussion-contribution-consent").isChecked()) {
+      throw new Error("discussion contribution choice must be visibly locked for the active room");
+    }
+  }
   const guestChatLayout = await guestPage.evaluate(() => {
     const chat = document.querySelector("#alcheme-chat-form");
     const controls = document.querySelector(".room-lobby-controls");
     const lobbyGrid = document.querySelector(".room-lobby-grid");
-    if (!chat || !controls || !lobbyGrid) return null;
+    const playerSlots = document.querySelector("#room-player-slots");
+    if (!chat || !controls || !lobbyGrid || !playerSlots) return null;
     const chatRect = chat.getBoundingClientRect();
     const controlsRect = controls.getBoundingClientRect();
     const lobbyGridRect = lobbyGrid.getBoundingClientRect();
+    const playerSlotsRect = playerSlots.getBoundingClientRect();
     return {
       position: getComputedStyle(chat).position,
       followsControls: chatRect.top >= controlsRect.bottom,
-      precedesLobbyGrid: chatRect.bottom <= lobbyGridRect.top
+      precedesLobbyGrid: getComputedStyle(lobbyGrid).display === "contents"
+        ? chatRect.bottom <= playerSlotsRect.top
+        : chatRect.bottom <= lobbyGridRect.top
     };
   });
+  await guestPage.screenshot({ path: `${artifactDir}/guest-lobby-layout.png`, fullPage: true });
   if (
     !guestChatLayout ||
     guestChatLayout.position === "absolute" ||
@@ -96,45 +140,101 @@ try {
     guestPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().coop?.launchReady === true)
   ]);
 
+  if (await hostPage.locator("#alcheme-chat-log input[type=checkbox]").count() !== 0) {
+    throw new Error("discussion nomination controls must stay out of the live lobby and gameplay chat");
+  }
+
+  await hostPage.screenshot({ path: `${artifactDir}/host-lobby.png`, fullPage: true });
+  await guestPage.screenshot({ path: `${artifactDir}/guest-lobby.png`, fullPage: true });
+
+  if (!await guestPage.locator("#multiplayer-start-button").isHidden()) {
+    throw new Error("member must wait for the host instead of seeing a second Start Game action");
+  }
+  await hostPage.click("#multiplayer-start-button");
+  await hostPage.waitForTimeout(1500);
+  const launchStates = await Promise.all([hostPage, guestPage].map((page) => page.evaluate(() => ({
+    shellMode: document.body.dataset.shellMode,
+    phase: window.__orbitalFoundry?.getSnapshot().phase,
+    coop: window.__orbitalFoundry?.getSnapshot().coop,
+    status: document.querySelector("#room-lobby-status")?.value
+  }))));
+  if (launchStates.some((state) => state.shellMode !== "game")) {
+    throw new Error(`host start did not transition both mobile clients: ${JSON.stringify(launchStates)}`);
+  }
+  await Promise.all([
+    hostPage.waitForFunction(() => document.body.dataset.shellMode === "game"),
+    guestPage.waitForFunction(() => document.body.dataset.shellMode === "game")
+  ]);
+  for (const page of [hostPage, guestPage]) {
+    if (await page.evaluate(() => window.__orbitalFoundry?.getSnapshot().phase) !== "combat") {
+      await page.evaluate(() => window.__orbitalFoundry?.dismissChapterCard());
+    }
+  }
+  await Promise.all([
+    hostPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().phase === "combat"),
+    guestPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().phase === "combat")
+  ]);
+  await hostPage.click("#alcheme-chat-open-button");
   await hostPage.fill("#alcheme-chat-input", "Hold the left gate before charging.");
   await hostPage.click("#alcheme-chat-form button[type=submit]");
   await hostPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().chat?.messageCount === 1);
   await guestPage.evaluate(() => window.__orbitalFoundry?.refreshAlchemeChat());
   await guestPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().chat?.messageCount === 1);
+  await guestPage.click("#alcheme-chat-open-button");
   await guestPage.fill("#alcheme-chat-input", "Right gate stable; rotate on pressure drop.");
   await guestPage.click("#alcheme-chat-form button[type=submit]");
   await guestPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().chat?.messageCount === 2);
   await hostPage.evaluate(() => window.__orbitalFoundry?.refreshAlchemeChat());
   await hostPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().chat?.messageCount === 2);
-
-  const sourceCheckboxes = hostPage.locator("#alcheme-chat-log input[type=checkbox]");
-  await hostPage.waitForFunction(() => document.querySelectorAll("#alcheme-chat-log input[type=checkbox]").length === 2);
-  if (await sourceCheckboxes.count() !== 2) {
-    throw new Error(`expected two selectable discussion messages, got ${await sourceCheckboxes.count()}`);
+  await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "compact");
+  if (!await hostPage.locator("#alcheme-chat-form .alcheme-chat-compose").isHidden()) {
+    throw new Error("gameplay must default to the compact chat feed, not an open composer");
   }
-  await hostPage.evaluate(() => {
-    for (const checkbox of document.querySelectorAll("#alcheme-chat-log input[type=checkbox]")) {
-      checkbox.checked = true;
-      checkbox.dispatchEvent(new Event("change", { bubbles: true }));
+  const compactRect = await hostPage.locator("#alcheme-chat-form").boundingBox();
+  if (!compactRect || compactRect.width > 320 || compactRect.x > 40) {
+    throw new Error(`compact chat is not a small left-side feed: ${JSON.stringify(compactRect)}`);
+  }
+  await hostPage.click("#alcheme-chat-open-button");
+  await hostPage.waitForFunction(() => (
+    document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "composer" &&
+    document.activeElement?.id === "alcheme-chat-input"
+  ));
+  await hostPage.screenshot({ path: `${artifactDir}/host-game-composer.png`, fullPage: true });
+  await hostPage.click("#alcheme-chat-cancel-button");
+  await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "compact");
+
+  let failNextHostChatSend = true;
+  expectedChatFailureConsoleErrors = 1;
+  await hostPage.route("**/communication/rooms/**/messages", async (route) => {
+    if (failNextHostChatSend && route.request().method() === "POST") {
+      failNextHostChatSend = false;
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        headers: { "Access-Control-Allow-Origin": gameUrl },
+        body: JSON.stringify({ error: "temporary_chat_failure", message: "Temporary chat failure" })
+      });
+      return;
     }
+    await route.continue();
   });
-  await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-submit-selection")?.textContent?.includes("2"));
-  await hostPage.click("#alcheme-chat-submit-selection");
-  await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-draft")?.hidden === true);
-  await hostPage.waitForFunction(() => document.querySelectorAll("#alcheme-chat-source-receipts .alcheme-chat-source-receipt").length === 2);
-  const receiptText = await hostPage.locator("#alcheme-chat-source-receipts").innerText();
-  if (!receiptText.includes("Circle 247") || !receiptText.includes("submitted") || !receiptText.includes("K-27") || !receiptText.includes("Morrow")) {
-    throw new Error(`visible SourceMaterial receipts are incomplete: ${receiptText}`);
-  }
-  await hostPage.screenshot({ path: `${artifactDir}/host-lobby.png`, fullPage: true });
-  await guestPage.screenshot({ path: `${artifactDir}/guest-lobby.png`, fullPage: true });
-
-  await hostPage.click("#multiplayer-start-button");
-  await guestPage.click("#multiplayer-start-button");
-  await Promise.all([
-    hostPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().phase === "combat"),
-    guestPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().phase === "combat")
-  ]);
+  await hostPage.click("#alcheme-chat-open-button");
+  await hostPage.fill("#alcheme-chat-input", "Keep this exact message for retry.");
+  await hostPage.click("#alcheme-chat-form button[type=submit]");
+  await hostPage.waitForFunction(() => (
+    document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "composer" &&
+    document.querySelector("#alcheme-chat-input")?.value === "Keep this exact message for retry." &&
+    !document.querySelector("#alcheme-chat-retry-button")?.hidden
+  ));
+  await hostPage.click("#alcheme-chat-retry-button");
+  await hostPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().chat?.status === "connected");
+  await hostPage.click("#alcheme-chat-form button[type=submit]");
+  await hostPage.waitForFunction(() => (
+    document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "compact" &&
+    document.querySelector("#alcheme-chat-input")?.value === "" &&
+    window.__orbitalFoundry?.getSnapshot().chat?.messageCount === 3
+  ));
+  await hostPage.screenshot({ path: `${artifactDir}/host-game-compact.png`, fullPage: true });
   const before = await hostPage.evaluate(() => window.__orbitalFoundry.getSnapshot());
   await guestPage.evaluate(() => window.__orbitalFoundry.setVirtualMoveVector(1, 0));
   await guestPage.waitForTimeout(800);
@@ -146,9 +246,39 @@ try {
 
   const hostSnapshot = await hostPage.evaluate(() => window.__orbitalFoundry.getSnapshot());
   const guestSnapshot = await guestPage.evaluate(() => window.__orbitalFoundry.getSnapshot());
-  if (hostSnapshot.chat.messages.map((message) => message.senderHandle).join(",") !== "K-27,Morrow") {
+  if (hostSnapshot.chat.messages.slice(0, 2).map((message) => message.senderHandle).join(",") !== "K-27,Morrow") {
     throw new Error(`chat authors are not distinct: ${JSON.stringify(hostSnapshot.chat.messages)}`);
   }
+
+  const preReviewState = await (await fetch(`${mockUrl}/__state`)).json();
+  if (preReviewState.sourceMaterials.some((source) => source.roomKey.endsWith(`:${roomId}`))) {
+    throw new Error("run discussion was submitted automatically before the player opened review");
+  }
+
+  await hostPage.evaluate(() => window.__orbitalFoundry.forceSummary(true));
+  await hostPage.waitForSelector("#run-chat-review-button:not([hidden])");
+  await hostPage.click("#run-chat-review-button");
+  await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "review");
+  const sourceCheckboxes = hostPage.locator("#alcheme-chat-log input[type=checkbox]");
+  await hostPage.waitForFunction(() => document.querySelectorAll("#alcheme-chat-log input[type=checkbox]").length === 3);
+  if (await sourceCheckboxes.count() !== 3) {
+    throw new Error(`expected three selectable discussion messages in run review, got ${await sourceCheckboxes.count()}`);
+  }
+  await hostPage.evaluate(() => {
+    for (const checkbox of Array.from(document.querySelectorAll("#alcheme-chat-log input[type=checkbox]")).slice(0, 2)) {
+      checkbox.checked = true;
+      checkbox.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  });
+  await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-submit-selection")?.textContent?.includes("2"));
+  await hostPage.click("#alcheme-chat-submit-selection");
+  await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-draft")?.hidden === true);
+  await hostPage.waitForFunction(() => document.querySelectorAll("#alcheme-chat-source-receipts .alcheme-chat-source-receipt").length === 2);
+  const receiptText = await hostPage.locator("#alcheme-chat-source-receipts").innerText();
+  if (!receiptText.includes("Circle 247") || !receiptText.includes("submitted") || !receiptText.includes("K-27") || !receiptText.includes("Morrow") || !receiptText.includes("Reviewer")) {
+    throw new Error(`visible SourceMaterial receipts and handoff are incomplete: ${receiptText}`);
+  }
+  await hostPage.screenshot({ path: `${artifactDir}/host-review.png`, fullPage: true });
   const mockState = await (await fetch(`${mockUrl}/__state`)).json();
   const roomSources = mockState.sourceMaterials.filter((source) => source.roomKey.endsWith(`:${roomId}`));
   if (roomSources.length !== 2) {
@@ -165,6 +295,7 @@ try {
   await hostPage.screenshot({ path: `${artifactDir}/host-game.png`, fullPage: true });
   await guestPage.screenshot({ path: `${artifactDir}/guest-game.png`, fullPage: true });
 
+  const noConsentResult = await assertNoConsentNominationRejected(browser);
   const spoofClose = await attemptThirdPlayerRoleSpoof(browser, roomId);
   if (spoofClose.code !== 1008 || spoofClose.reason !== "message-scope-forbidden") {
     throw new Error(`guest role spoof was not rejected: ${JSON.stringify(spoofClose)}`);
@@ -205,12 +336,69 @@ try {
     hostDisconnectFailedClosed: true,
     hostDisconnectRetainedRoom: true,
     hostReconnectedBeforeRoomExpiry: true,
+    noConsentResult,
     guestRoleSpoofClose: spoofClose
   }, null, 2));
 } finally {
   await hostContext.close();
   await guestContext.close();
   await browser.close();
+}
+
+async function assertNoConsentNominationRejected(activeBrowser) {
+  const hostContext = await activeBrowser.newContext({ viewport });
+  const guestContext = await activeBrowser.newContext({ viewport });
+  const page = await hostContext.newPage();
+  const guestPage = await guestContext.newPage();
+  try {
+    await openMultiplayer(page);
+    if (await page.locator("#discussion-contribution-consent").isChecked()) {
+      throw new Error("contribution consent must default off in a fresh browser session");
+    }
+    await page.click("#room-create-button");
+    await page.waitForFunction(() => {
+      const snapshot = window.__orbitalFoundry?.getSnapshot();
+      return snapshot?.coop?.role === "host" && snapshot?.sync?.status === "connected";
+    });
+    const roomId = await page.inputValue("#room-code-input");
+    await openMultiplayer(guestPage, roomId);
+    await guestPage.click("#room-join-button");
+    await Promise.all([
+      page.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().coop?.players.length === 2),
+      guestPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().coop?.players.length === 2)
+    ]);
+    await page.click("#room-ready-button");
+    await guestPage.click("#room-ready-button");
+    await page.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().coop?.launchReady === true);
+    await page.click("#multiplayer-start-button");
+    await Promise.all([
+      page.waitForFunction(() => document.body.dataset.shellMode === "game"),
+      guestPage.waitForFunction(() => document.body.dataset.shellMode === "game")
+    ]);
+    await page.click("#alcheme-chat-open-button");
+    await page.fill("#alcheme-chat-input", "Chat remains available without nomination consent.");
+    await page.click("#alcheme-chat-form button[type=submit]");
+    await page.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().chat?.messageCount === 1);
+    await page.evaluate(() => window.__orbitalFoundry.forceSummary(false));
+    await page.waitForSelector("#run-chat-review-button:not([hidden])");
+    await page.click("#run-chat-review-button");
+    await page.check("#alcheme-chat-log input[type=checkbox]");
+    await page.click("#alcheme-chat-submit-selection");
+    await page.waitForFunction(() => (
+      document.querySelector("#alcheme-chat-status")?.textContent?.includes("communication_contribution_grant_required")
+    ));
+    if (await page.locator("#alcheme-chat-source-receipts .alcheme-chat-source-receipt").count() !== 0) {
+      throw new Error("a message without author consent unexpectedly produced a SourceMaterial receipt");
+    }
+    return {
+      chatSucceeded: true,
+      nominationRejected: true,
+      reason: "communication_contribution_grant_required"
+    };
+  } finally {
+    await hostContext.close();
+    await guestContext.close();
+  }
 }
 
 async function attemptGuestRoleSpoof(page, roomId) {
@@ -234,22 +422,14 @@ async function attemptGuestRoleSpoof(page, roomId) {
         const message = JSON.parse(event.data);
         if (message.type !== "welcome") return;
         socket.send(JSON.stringify({
-          type: "game-snapshot",
+          type: "run-start",
           protocolVersion: 2,
           matchId: activeRoomId,
           sender: { id: "host", role: "host" },
           sentAt: Date.now(),
-          snapshot: {
-            schemaVersion: 2,
-            tick: 0,
-            stageId: "restore-ring",
-            hostPeerId: "host",
-            players: [{ id: "host", x: 0, y: 0, hull: 100, heat: 0, status: "alive", reviveProgress: 0 }],
-            enemies: [],
-            objective: { kind: "hold", progress: 0, isComplete: false },
-            scrap: 0,
-            events: []
-          }
+          runId: "forged-member-run",
+          stageId: "restore-ring",
+          startedAt: Date.now()
         }));
       });
       socket.addEventListener("close", (event) => {
@@ -277,8 +457,8 @@ async function attemptThirdPlayerRoleSpoof(activeBrowser, roomId) {
   }
 }
 
-async function openMultiplayer(page, roomId = null) {
-  const url = new URL(gameUrl);
+async function openMultiplayer(page, roomId = null, exactUrl = null) {
+  const url = new URL(exactUrl ?? gameUrl);
   url.searchParams.set("wallet", "dev");
   if (roomId) url.searchParams.set("alchemeRoomId", roomId);
   await page.goto(url.toString(), { waitUntil: "networkidle" });

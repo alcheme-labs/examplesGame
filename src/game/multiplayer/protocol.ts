@@ -119,6 +119,13 @@ export interface CoopReadyMessage extends CoopMessageBase {
   ready: boolean;
 }
 
+export interface CoopRunStartMessage extends CoopMessageBase {
+  type: "run-start";
+  runId: string;
+  stageId: string;
+  startedAt: number;
+}
+
 export interface CoopInputMessage extends CoopMessageBase {
   type: "input";
   action: CoopInputAction;
@@ -154,6 +161,7 @@ export interface CoopPingMessage extends CoopMessageBase {
 export type CoopMessage =
   | CoopHelloMessage
   | CoopReadyMessage
+  | CoopRunStartMessage
   | CoopInputMessage
   | CoopSnapshotMessage
   | CoopGameSnapshotMessage
@@ -215,6 +223,14 @@ export function isCoopMessage(value: unknown): value is CoopMessage {
       );
     case "ready":
       return typeof (value as Partial<CoopReadyMessage>).ready === "boolean";
+    case "run-start": {
+      const message = value as Partial<CoopRunStartMessage>;
+      return (
+        isNonEmptyString(message.runId) &&
+        isNonEmptyString(message.stageId) &&
+        isNonNegativeNumber(message.startedAt)
+      );
+    }
     case "input":
       return isCoopInputAction((value as Partial<CoopInputMessage>).action);
     case "snapshot":

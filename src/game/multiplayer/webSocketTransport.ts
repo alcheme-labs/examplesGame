@@ -31,6 +31,7 @@ export function createWebSocketTransport(options: {
   fetch?: typeof fetch;
   webSocketFactory?: (url: string, protocols: string[]) => WebSocketLike;
   sessionToken?: () => string | null;
+  runStartAckTimeoutMs?: number;
 }): CoopTransport {
   const fetchImpl = options.fetch ?? fetch;
   const webSocketFactory = options.webSocketFactory ?? ((url, protocols) => new WebSocket(url, protocols));
@@ -41,6 +42,12 @@ export function createWebSocketTransport(options: {
   let identity: CoopTransportIdentity | null = null;
   let peers: CoopTransportPeer[] = [];
   let intentionalDisconnect = false;
+  const runStartAckTimeoutMs = options.runStartAckTimeoutMs ?? 3_000;
+  const pendingRunStartAcks = new Map<string, {
+    resolve: () => void;
+    reject: (error: Error) => void;
+    timeout: ReturnType<typeof setTimeout>;
+  }>();
   const messageHandlers = new Set<CoopTransportHandler>();
   const stateHandlers = new Set<(state: CoopTransportState) => void>();
 
@@ -157,6 +164,15 @@ export function createWebSocketTransport(options: {
           if (!message || status !== "connected") {
             return;
           }
+          if (message.type === "run-start" && message.sender.id === identity?.peerId) {
+            const pending = pendingRunStartAcks.get(message.runId);
+            if (pending) {
+              clearTimeout(pending.timeout);
+              pendingRunStartAcks.delete(message.runId);
+              pending.resolve();
+            }
+            return;
+          }
           const transportEvent: CoopTransportEvent = {
             topic: currentTopic,
             message,
@@ -179,6 +195,7 @@ export function createWebSocketTransport(options: {
           if (!intentionalDisconnect) {
             status = status === "connecting" ? "failed" : "disconnected";
             notifyState(event.reason || `websocket-close-${event.code}`);
+            rejectPendingRunStarts(new Error(event.reason || "realtime_websocket_closed"));
             fail(new Error("realtime_websocket_closed"));
           }
         };
@@ -188,7 +205,27 @@ export function createWebSocketTransport(options: {
       if (status !== "connected" || !socket || socket.readyState !== 1) {
         throw new Error("Co-op transport is not connected");
       }
-      socket.send(encodeCoopMessage(message));
+      if (message.type !== "run-start") {
+        socket.send(encodeCoopMessage(message));
+        return;
+      }
+      if (pendingRunStartAcks.has(message.runId)) {
+        throw new Error("coop_run_start_already_pending");
+      }
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          pendingRunStartAcks.delete(message.runId);
+          reject(new Error("coop_run_start_ack_timeout"));
+        }, runStartAckTimeoutMs);
+        pendingRunStartAcks.set(message.runId, { resolve, reject, timeout });
+        try {
+          socket?.send(encodeCoopMessage(message));
+        } catch (error) {
+          clearTimeout(timeout);
+          pendingRunStartAcks.delete(message.runId);
+          reject(error instanceof Error ? error : new Error("coop_run_start_send_failed"));
+        }
+      });
     },
     subscribe(handler: CoopTransportHandler) {
       messageHandlers.add(handler);
@@ -202,6 +239,7 @@ export function createWebSocketTransport(options: {
     },
     async disconnect() {
       intentionalDisconnect = true;
+      rejectPendingRunStarts(new Error("realtime_disconnected"));
       await disconnectSocket();
       currentTopic = "";
       identity = null;
@@ -220,6 +258,14 @@ export function createWebSocketTransport(options: {
     const active = socket;
     socket = null;
     active.close(1000, "client-disconnect");
+  }
+
+  function rejectPendingRunStarts(error: Error) {
+    for (const pending of pendingRunStartAcks.values()) {
+      clearTimeout(pending.timeout);
+      pending.reject(error);
+    }
+    pendingRunStartAcks.clear();
   }
 }
 

@@ -48,6 +48,21 @@ describe("co-op protocol", () => {
     expect(decodeCoopMessage(encodeCoopMessage(message))).toEqual(message);
   });
 
+  it("roundtrips the host run start that launches every room member", () => {
+    const message: CoopMessage = {
+      type: "run-start",
+      protocolVersion: COOP_PROTOCOL_VERSION,
+      matchId: "match-alpha",
+      sender,
+      sentAt: 150,
+      runId: "run-alpha",
+      stageId: "restore-ring",
+      startedAt: 150
+    };
+
+    expect(decodeCoopMessage(encodeCoopMessage(message))).toEqual(message);
+  });
+
   it("rejects messages from another protocol version", () => {
     expect(
       isCoopMessage({

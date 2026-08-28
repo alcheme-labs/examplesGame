@@ -90,7 +90,7 @@ const LANDING_COPY = {
       squadStatus: "Squad size: 2-3"
     },
     chat: {
-      label: "Alcheme Room Text",
+      label: "Team Chat",
       placeholder: "Type a room message",
       send: "Send",
       disabled: "Open with Alcheme mode to sync room text.",
@@ -102,10 +102,21 @@ const LANDING_COPY = {
       messages: "messages",
       contribute: "Allow this room session's messages to be nominated to the linked Circle",
       contributionHint: "Optional. One wallet signature at room entry; declining does not disable chat.",
+      contributionLockedOn: "Locked for this room: nomination allowed",
+      contributionLockedOff: "Locked for this room: chat only, nomination off",
       submitDraft: "Nominate selected messages",
       selected: "selected",
       submitted: "Messages sent to Circle review",
-      selectMessage: "Select message from"
+      selectMessage: "Select message from",
+      open: "Chat",
+      cancel: "Cancel",
+      retry: "Retry text",
+      review: "Review this run's discussion",
+      noReviewMessages: "No discussion messages in this run yet.",
+      submitCircle: "Submit to Circle 247 review",
+      copySourceIds: "Copy SourceMaterial IDs",
+      copiedSourceIds: "SourceMaterial IDs copied",
+      handoff: "Next: open Alcheme Circle 247. A Reviewer accepts these sources, then a Manager creates the Draft and verifies it in a fresh readback."
     },
     room: {
       label: "Co-op Room",
@@ -157,6 +168,7 @@ const LANDING_COPY = {
       local: "local",
       connected: "connected",
       reconnecting: "reconnecting",
+      restored: "Room connection restored",
       offline: "offline",
       open: "open",
       connecting: "Connecting to game service",
@@ -165,7 +177,10 @@ const LANDING_COPY = {
       inviteUnavailable: "Room is offline or the invite expired. Ask the host to create a new room.",
       waitingForPlayers: "Waiting for another player",
       readyPrompt: "Squad connected — every player taps Ready",
-      enterRunPrompt: "Squad ready — tap Enter Run above"
+      enterRunPrompt: "Squad ready — start the run when ready",
+      waitingForHost: "Squad ready — waiting for the host to start",
+      starting: "Starting the shared run",
+      startFailed: "Unable to start the shared run"
     },
     community: {
       kicker: "Alcheme Circle",
@@ -241,7 +256,7 @@ const LANDING_COPY = {
       squadStatus: "小队人数：2-3 人"
     },
     chat: {
-      label: "Alcheme 房间文字",
+      label: "小队聊天",
       placeholder: "输入房间消息",
       send: "发送",
       disabled: "需要以 Alcheme 模式打开后才能同步房间文字。",
@@ -253,10 +268,21 @@ const LANDING_COPY = {
       messages: "条消息",
       contribute: "允许本次房间 Session 的消息被提名到绑定圈层",
       contributionHint: "可选。进入房间时签名一次；不同意仍可正常聊天。",
+      contributionLockedOn: "本房间已锁定：允许提名",
+      contributionLockedOff: "本房间已锁定：仅聊天，不允许提名",
       submitDraft: "提名所选消息",
       selected: "条已选",
       submitted: "消息已提交到圈层审核",
-      selectMessage: "选择消息，作者"
+      selectMessage: "选择消息，作者",
+      open: "聊天",
+      cancel: "取消",
+      retry: "重连文字聊天",
+      review: "整理本局讨论",
+      noReviewMessages: "本局暂无讨论消息。",
+      submitCircle: "提交到 Circle 247 审核",
+      copySourceIds: "复制 SourceMaterial IDs",
+      copiedSourceIds: "SourceMaterial IDs 已复制",
+      handoff: "下一步：打开 Alcheme Circle 247，由 Reviewer 接受这些来源，再由 Manager 创建 Draft，并在新页面回读确认。"
     },
     room: {
       label: "协作房间",
@@ -308,6 +334,7 @@ const LANDING_COPY = {
       local: "本地",
       connected: "已连接",
       reconnecting: "重连中",
+      restored: "房间连接已恢复",
       offline: "离线",
       open: "空位",
       connecting: "正在连接游戏服务",
@@ -316,7 +343,10 @@ const LANDING_COPY = {
       inviteUnavailable: "房间已离线或邀请已失效，请让房主重新创建房间。",
       waitingForPlayers: "等待另一名玩家加入",
       readyPrompt: "队伍已连接——所有玩家点击准备",
-      enterRunPrompt: "队伍已准备——点击上方进入闯关"
+      enterRunPrompt: "队伍已准备——房主可开始闯关",
+      waitingForHost: "队伍已准备——等待房主开始",
+      starting: "正在启动同一局游戏",
+      startFailed: "无法启动同一局游戏"
     },
     community: {
       kicker: "Alcheme 圈层",
@@ -358,6 +388,7 @@ type AlchemeChatSummary = {
     senderPubkey: string;
     senderHandle: string | null;
     text: string;
+    runId: string | null;
     isLocal: boolean;
   }>;
   error?: string;
@@ -406,6 +437,7 @@ type CoopSummary = {
   remoteConnected: boolean;
   remoteDisplayName: string | null;
   selectedStageId?: string;
+  runId?: string | null;
   launchReady: boolean;
 } | null;
 
@@ -456,9 +488,11 @@ type OrbitalFoundryBridge = {
   hostCoopRoom(): Promise<void>;
   joinCoopRoom(): Promise<void>;
   toggleCoopReady(): void;
+  startCoopRun(): Promise<void>;
   leaveCoopRoom(): Promise<void>;
   sendAlchemeChatMessage(text: string): Promise<void>;
   refreshAlchemeChat(): Promise<void>;
+  retryAlchemeChat(): Promise<void>;
   submitAlchemeChatMessages(envelopeIds: string[]): Promise<Array<{
     envelopeId: string;
     sourceMaterialId: number;
@@ -610,7 +644,7 @@ root.innerHTML = `
             <input id="discussion-contribution-consent" type="checkbox" />
             <span>
               <strong>${copy.chat.contribute}</strong>
-              <small>${copy.chat.contributionHint}</small>
+              <small id="discussion-contribution-status">${copy.chat.contributionHint}</small>
             </span>
           </label>
           <button type="button" id="room-solo-button">${copy.room.solo}</button>
@@ -676,14 +710,23 @@ root.innerHTML = `
     <form class="alcheme-chat-panel" id="alcheme-chat-form" hidden>
         <div class="alcheme-chat-head">
           <span>${copy.chat.label}</span>
-          <output id="alcheme-chat-status">idle</output>
+          <div class="alcheme-chat-head-actions">
+            <output id="alcheme-chat-status">idle</output>
+            <button type="button" id="alcheme-chat-retry-button" hidden>${copy.chat.retry}</button>
+            <button type="button" id="alcheme-chat-close-button" hidden aria-label="${copy.home.close}">×</button>
+          </div>
         </div>
         <div class="alcheme-chat-log" id="alcheme-chat-log" aria-live="polite"></div>
+        <button class="alcheme-chat-open" type="button" id="alcheme-chat-open-button">${copy.chat.open}</button>
         <div class="alcheme-chat-draft" id="alcheme-chat-draft" hidden>
           <div id="alcheme-chat-draft-contributors"></div>
           <button type="button" id="alcheme-chat-submit-selection">${copy.chat.submitDraft}</button>
         </div>
-        <div class="alcheme-chat-source-receipts" id="alcheme-chat-source-receipts" hidden></div>
+        <div class="alcheme-chat-source-receipts" id="alcheme-chat-source-receipts" hidden>
+          <div id="alcheme-chat-source-receipt-list"></div>
+          <button type="button" id="alcheme-chat-copy-source-ids">${copy.chat.copySourceIds}</button>
+          <p id="alcheme-chat-handoff">${copy.chat.handoff}</p>
+        </div>
         <div class="alcheme-chat-compose">
           <input
             id="alcheme-chat-input"
@@ -693,6 +736,7 @@ root.innerHTML = `
             placeholder="${copy.chat.placeholder}"
           />
           <button type="submit">${copy.chat.send}</button>
+          <button type="button" id="alcheme-chat-cancel-button">${copy.chat.cancel}</button>
         </div>
     </form>
 
@@ -739,6 +783,7 @@ root.innerHTML = `
         <span id="run-community-lesson"></span>
       </div>
       <button class="frontdoor-button is-primary" type="button" id="run-community-submit-button">${copy.community.runAction}</button>
+      <button class="frontdoor-button" type="button" id="run-chat-review-button" hidden>${copy.chat.review}</button>
       <button class="run-community-dismiss" type="button" id="run-community-dismiss-button" aria-label="${copy.community.dismiss}">×</button>
       <output id="run-community-status"></output>
     </aside>
@@ -810,6 +855,8 @@ if (!gameRoot) {
 }
 
 const gameContainer = gameRoot;
+const ACTIVE_COOP_ROOM_SESSION_KEY = "last-ignition.activeCoopRoomId";
+const ACTIVE_COOP_ROLE_SESSION_KEY = "last-ignition.activeCoopRole";
 const launchAction = document.querySelector<HTMLButtonElement>(".launch-action");
 launchAction?.addEventListener("click", () => {
   gameContainer.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1004,11 +1051,6 @@ function setupHomeMenu() {
     setShellMode("start");
   });
 
-  multiplayerStartButton.addEventListener("click", () => {
-    setShellMode("game");
-    window.__orbitalFoundry?.startRun();
-  });
-
   matchmakingButton.addEventListener("click", () => {
     setShellMode("multiplayer-prep");
     createButton?.click();
@@ -1129,11 +1171,14 @@ function setupRoomLobbyPanel() {
   const roomListElement = roomList;
   const roomSearchInput = roomSearch;
   const roomStartButton = multiplayerStartButton;
+  const contributionConsent = document.querySelector<HTMLInputElement>("#discussion-contribution-consent");
+  const contributionStatus = document.querySelector<HTMLElement>("#discussion-contribution-status");
   const localDirectory = createLocalRoomDirectory();
   let directory: RoomDirectory = localDirectory;
   let roomDirectoryReady: Promise<RoomDirectory> | null = null;
   let roomConnectionNotice: string | null = null;
   let roomOperationPending = false;
+  let roomRecoveryPending = false;
   let unavailableRoomId: string | null = null;
   const initialRoomId = readRoomCodeFromUrl();
   if (initialRoomId) {
@@ -1171,6 +1216,20 @@ function setupRoomLobbyPanel() {
     window.__orbitalFoundry?.toggleCoopReady();
     renderRoomLobby();
   });
+  roomStartButton.addEventListener("click", () => {
+    if (roomOperationPending || !window.__orbitalFoundry) {
+      return;
+    }
+    roomOperationPending = true;
+    roomConnectionNotice = copy.room.starting;
+    renderRoomLobby();
+    void window.__orbitalFoundry.startCoopRun().catch((error) => {
+      const message = error instanceof Error ? error.message : copy.room.startFailed;
+      roomOperationPending = false;
+      roomConnectionNotice = `${copy.room.startFailed}: ${message}`;
+      renderRoomLobby();
+    });
+  });
   roomStageSelect.addEventListener("change", () => {
     window.__orbitalFoundry?.setCoopStage(roomStageSelect.value);
     syncActiveHostRoomRecord();
@@ -1182,12 +1241,14 @@ function setupRoomLobbyPanel() {
       window.__orbitalFoundry?.leaveCoopRoom() ?? Promise.resolve(),
       leaveGameServerRoom(roomId)
     ]).finally(() => {
+      rememberActiveCoopRoom(null);
       updateBrowserRoomParam(null);
       renderRoomLobby();
     });
   });
   roomSoloButton.addEventListener("click", () => {
     void window.__orbitalFoundry?.leaveCoopRoom().finally(() => {
+      rememberActiveCoopRoom(null);
       updateBrowserRoomParam(null);
       renderRoomLobby();
       setShellMode("solo-prep");
@@ -1211,16 +1272,35 @@ function setupRoomLobbyPanel() {
     void enterRoom("guest", roomCodeInput.value);
   });
   window.addEventListener("orbital-foundry:coop-state-change", renderRoomLobby);
+  window.addEventListener("orbital-foundry:coop-run-start", () => {
+    roomOperationPending = false;
+    roomConnectionNotice = null;
+    setShellMode("game");
+    renderRoomLobby();
+  });
   window.addEventListener("orbital-foundry:coop-transport-failed", (event) => {
     const reason = (event as CustomEvent<{ reason?: string }>).detail?.reason ?? "realtime-disconnected";
     setShellMode("multiplayer-prep");
     roomConnectionNotice = `${copy.room.serviceFailed}: ${reason}`;
     renderRoomLobby();
   });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") {
+      return;
+    }
+    const roomId = readRoomCodeFromUrl();
+    const role = window.__orbitalFoundry?.getSnapshot().coop?.role ?? "solo";
+    if (roomId && role === "solo" && readActiveCoopRoom() === roomId) {
+      void recoverRoomConnection(roomId, readActiveCoopRole());
+    }
+  });
 
   window.setInterval(renderRoomLobby, 900);
   renderRoomLobby();
   void ensureRoomDirectoryReady().then(renderRoomLobby).catch(() => renderRoomLobby());
+  if (initialRoomId && readActiveCoopRoom() === initialRoomId) {
+    void recoverRoomConnection(initialRoomId, readActiveCoopRole());
+  }
 
   function ensureRoomDirectoryReady() {
     if (!roomDirectoryReady) {
@@ -1240,7 +1320,7 @@ function setupRoomLobbyPanel() {
       if (!roomId) {
         setRoomCodeError(copy.room.codeInvalidDetail);
       }
-      return;
+      return false;
     }
 
     setRoomCodeError(null);
@@ -1278,18 +1358,50 @@ function setupRoomLobbyPanel() {
       await directory.refreshRemoteRooms();
       roomConnectionNotice = null;
       unavailableRoomId = null;
+      rememberActiveCoopRoom(roomId, role);
+      return true;
     } catch (error) {
       const candidate = error as { code?: unknown; message?: unknown } | null;
       if (role === "guest" && candidate?.code === "room_not_found") {
         directory.forgetRoom(roomId);
+        if (readActiveCoopRoom() === roomId) {
+          rememberActiveCoopRoom(null);
+        }
         roomConnectionNotice = copy.room.inviteUnavailable;
         unavailableRoomId = roomId;
       } else {
         const message = typeof candidate?.message === "string" ? candidate.message : copy.room.serviceFailed;
         roomConnectionNotice = `${copy.room.serviceFailed}: ${message}`;
       }
+      return false;
     } finally {
       setRoomButtonsDisabled(false);
+      renderRoomLobby();
+    }
+  }
+
+  async function recoverRoomConnection(roomId: string, role: "host" | "guest") {
+    const currentRole = window.__orbitalFoundry?.getSnapshot().coop?.role;
+    if (roomRecoveryPending || !roomId || (currentRole && currentRole !== "solo")) {
+      return;
+    }
+
+    roomRecoveryPending = true;
+    roomConnectionNotice = copy.room.reconnecting;
+    renderRoomLobby();
+    try {
+      for (let attempt = 0; attempt < 20 && !window.__orbitalFoundry; attempt += 1) {
+        await delay(250);
+      }
+      if (!window.__orbitalFoundry || readRoomCodeFromUrl() !== roomId) {
+        return;
+      }
+      const restored = await enterRoom(role, roomId);
+      if (restored) {
+        roomConnectionNotice = copy.room.restored;
+      }
+    } finally {
+      roomRecoveryPending = false;
       renderRoomLobby();
     }
   }
@@ -1365,7 +1477,7 @@ function setupRoomLobbyPanel() {
       ? playerCount < 2
         ? copy.room.waitingForPlayers
         : coop?.launchReady
-          ? copy.room.enterRunPrompt
+          ? coop.role === "host" ? copy.room.enterRunPrompt : copy.room.waitingForHost
           : copy.room.readyPrompt
       : null;
     roomStatus.value = roomConnectionNotice ?? (inRoom
@@ -1382,13 +1494,21 @@ function setupRoomLobbyPanel() {
     roomJoinButton.classList.toggle("is-primary", !roomJoinButton.disabled && !inRoom);
     roomReadyButton.disabled = !inRoom;
     roomLeaveButton.disabled = !inRoom;
-    roomStartButton.hidden = !coop?.launchReady;
-    roomStartButton.disabled = !coop?.launchReady;
+    if (contributionConsent) {
+      contributionConsent.disabled = inRoom;
+    }
+    if (contributionStatus) {
+      contributionStatus.textContent = inRoom
+        ? contributionConsent?.checked ? copy.chat.contributionLockedOn : copy.chat.contributionLockedOff
+        : copy.chat.contributionHint;
+    }
+    roomStartButton.hidden = !coop?.launchReady || coop.role !== "host";
+    roomStartButton.disabled = roomOperationPending || !coop?.launchReady || coop.role !== "host";
     roomStageSelect.innerHTML = getCoopEnabledStages()
       .map((stage) => `<option value="${stage.id}">${stage.label}</option>`)
       .join("");
     roomStageSelect.value = coop?.selectedStageId ?? "restore-ring";
-    roomStageSelect.disabled = !inRoom || coop?.role !== "host";
+    roomStageSelect.disabled = !inRoom || coop?.role !== "host" || coop.localReady;
     syncPickerButton(roomStageSelect);
     syncStageKnowledgeRecord(roomStageSelect.value, roomKnowledgeTitleElement, roomKnowledgeBodyElement);
 
@@ -1577,6 +1697,36 @@ function setupRoomLobbyPanel() {
       url.searchParams.delete("alchemeRoomId");
     }
     window.history.replaceState({}, "", url);
+  }
+
+  function readActiveCoopRoom() {
+    try {
+      return window.sessionStorage.getItem(ACTIVE_COOP_ROOM_SESSION_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  function readActiveCoopRole(): "host" | "guest" {
+    try {
+      return window.sessionStorage.getItem(ACTIVE_COOP_ROLE_SESSION_KEY) === "host" ? "host" : "guest";
+    } catch {
+      return "guest";
+    }
+  }
+
+  function rememberActiveCoopRoom(roomId: string | null, role?: "host" | "guest") {
+    try {
+      if (roomId) {
+        window.sessionStorage.setItem(ACTIVE_COOP_ROOM_SESSION_KEY, roomId);
+        window.sessionStorage.setItem(ACTIVE_COOP_ROLE_SESSION_KEY, role === "host" ? "host" : "guest");
+      } else {
+        window.sessionStorage.removeItem(ACTIVE_COOP_ROOM_SESSION_KEY);
+        window.sessionStorage.removeItem(ACTIVE_COOP_ROLE_SESSION_KEY);
+      }
+    } catch {
+      // Session storage may be unavailable; the server remains the membership authority.
+    }
   }
 
   function setRoomButtonsDisabled(disabled: boolean) {
@@ -2056,12 +2206,19 @@ function setupAlchemeChatPanel() {
   const submitButton = document.querySelector<HTMLButtonElement>("#alcheme-chat-form button[type='submit']");
   const status = document.querySelector<HTMLOutputElement>("#alcheme-chat-status");
   const log = document.querySelector<HTMLDivElement>("#alcheme-chat-log");
+  const openButton = document.querySelector<HTMLButtonElement>("#alcheme-chat-open-button");
+  const cancelButton = document.querySelector<HTMLButtonElement>("#alcheme-chat-cancel-button");
+  const closeButton = document.querySelector<HTMLButtonElement>("#alcheme-chat-close-button");
+  const retryButton = document.querySelector<HTMLButtonElement>("#alcheme-chat-retry-button");
   const draft = document.querySelector<HTMLDivElement>("#alcheme-chat-draft");
   const contributors = document.querySelector<HTMLDivElement>("#alcheme-chat-draft-contributors");
   const submitSelection = document.querySelector<HTMLButtonElement>("#alcheme-chat-submit-selection");
   const sourceReceipts = document.querySelector<HTMLDivElement>("#alcheme-chat-source-receipts");
+  const sourceReceiptList = document.querySelector<HTMLDivElement>("#alcheme-chat-source-receipt-list");
+  const copySourceIdsButton = document.querySelector<HTMLButtonElement>("#alcheme-chat-copy-source-ids");
+  const reviewButton = document.querySelector<HTMLButtonElement>("#run-chat-review-button");
 
-  if (!form || !shell || !multiplayerScreen || !input || !submitButton || !status || !log || !draft || !contributors || !submitSelection || !sourceReceipts) {
+  if (!form || !shell || !multiplayerScreen || !input || !submitButton || !status || !log || !openButton || !cancelButton || !closeButton || !retryButton || !draft || !contributors || !submitSelection || !sourceReceipts || !sourceReceiptList || !copySourceIdsButton || !reviewButton) {
     return;
   }
 
@@ -2072,13 +2229,23 @@ function setupAlchemeChatPanel() {
   const chatSubmitButton = submitButton;
   const chatStatus = status;
   const chatLog = log;
+  const chatOpenButton = openButton;
+  const chatCancelButton = cancelButton;
+  const chatCloseButton = closeButton;
+  const chatRetryButton = retryButton;
   const chatDraft = draft;
   const chatDraftContributors = contributors;
   const chatSubmitSelection = submitSelection;
   const chatSourceReceipts = sourceReceipts;
+  const chatSourceReceiptList = sourceReceiptList;
+  const chatCopySourceIdsButton = copySourceIdsButton;
+  const chatReviewButton = reviewButton;
   const selectedEnvelopeIds = new Set<string>();
   let latestSourceReceipts: ChatSourceReceipt[] = [];
   let chatNotice: string | null = null;
+  let chatMode: "compact" | "composer" | "review" = "compact";
+  let runSummaryAvailable = false;
+  let sourceSubmitPending = false;
 
   chatForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -2088,12 +2255,81 @@ function setupAlchemeChatPanel() {
       return;
     }
 
-    chatInput.value = "";
     chatNotice = null;
     chatStatus.value = copy.chat.sending;
-    void window.__orbitalFoundry.sendAlchemeChatMessage(text).then(renderChatPanel).catch((error) => {
-      chatStatus.value = error instanceof Error ? error.message : "send failed";
+    void window.__orbitalFoundry.sendAlchemeChatMessage(text).then(() => {
+      const updated = window.__orbitalFoundry?.getSnapshot().chat;
+      if (updated?.status === "failed") {
+        throw new Error(updated.error ?? "send failed");
+      }
+      chatInput.value = "";
+      chatMode = document.body.dataset.shellMode === "game" ? "compact" : chatMode;
+      renderChatPanel();
+    }).catch((error) => {
+      chatNotice = error instanceof Error ? error.message : "send failed";
+      chatMode = "composer";
+      renderChatPanel();
     });
+  });
+
+  chatOpenButton.addEventListener("click", () => {
+    chatMode = "composer";
+    window.__orbitalFoundry?.setVirtualMoveVector(0, 0);
+    window.__orbitalFoundry?.setVirtualDashPressed(false);
+    window.__orbitalFoundry?.setVirtualConfirmPressed(false);
+    renderChatPanel();
+    chatInput.focus();
+  });
+  chatCancelButton.addEventListener("click", closeChatOverlay);
+  chatCloseButton.addEventListener("click", closeChatOverlay);
+  chatInput.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeChatOverlay();
+    }
+    event.stopPropagation();
+  });
+  chatRetryButton.addEventListener("click", () => {
+    if (!window.__orbitalFoundry) return;
+    chatRetryButton.disabled = true;
+    chatNotice = null;
+    void window.__orbitalFoundry.retryAlchemeChat()
+      .catch((error) => {
+        chatNotice = error instanceof Error ? error.message : "text reconnect failed";
+      })
+      .finally(() => {
+        chatRetryButton.disabled = false;
+        renderChatPanel();
+      });
+  });
+  chatReviewButton.addEventListener("click", () => {
+    chatMode = "review";
+    renderChatPanel();
+  });
+  chatCopySourceIdsButton.addEventListener("click", () => {
+    const ids = latestSourceReceipts.map((receipt) => String(receipt.sourceMaterialId)).join("\n");
+    if (!ids) return;
+    void navigator.clipboard.writeText(ids).then(() => {
+      chatNotice = copy.chat.copiedSourceIds;
+      renderChatPanel();
+    });
+  });
+  window.addEventListener("orbital-foundry:run-summary", () => {
+    runSummaryAvailable = true;
+    renderChatPanel();
+  });
+  window.addEventListener("orbital-foundry:run-start", () => {
+    runSummaryAvailable = false;
+    chatMode = "compact";
+    selectedEnvelopeIds.clear();
+    latestSourceReceipts = [];
+    chatNotice = null;
+    renderChatPanel();
+  });
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && (chatMode === "composer" || chatMode === "review")) {
+      closeChatOverlay();
+    }
   });
 
   chatLog.addEventListener("change", (event) => {
@@ -2116,6 +2352,7 @@ function setupAlchemeChatPanel() {
     if (!envelopeIds.length || !window.__orbitalFoundry) {
       return;
     }
+    sourceSubmitPending = true;
     chatSubmitSelection.disabled = true;
     latestSourceReceipts = [];
     renderSourceReceipts();
@@ -2161,7 +2398,8 @@ function setupAlchemeChatPanel() {
         renderChatPanel();
       })
       .finally(() => {
-        chatSubmitSelection.disabled = false;
+        sourceSubmitPending = false;
+        renderChatPanel();
       });
   });
 
@@ -2172,9 +2410,15 @@ function setupAlchemeChatPanel() {
 
   function renderChatPanel() {
     syncLocaleFromGame();
-    const chat = window.__orbitalFoundry?.getSnapshot().chat ?? null;
+    const gameSnapshot = window.__orbitalFoundry?.getSnapshot();
+    const chat = gameSnapshot?.chat ?? null;
+    const activeRunId = gameSnapshot?.coop?.runId ?? null;
+    const reviewMessages = activeRunId
+      ? chat?.messages.filter((message) => message.runId === activeRunId) ?? []
+      : [];
     const isDisabled = !chat || chat.status === "disabled";
     const chatUiEnabled = isChatPanelEnabled();
+    const displayMode = document.body.dataset.shellMode === "multiplayer-prep" ? "lobby" : chatMode;
     const shouldPlaceInLobby = document.body.dataset.shellMode === "multiplayer-prep" && chatUiEnabled;
     const lobbyGrid = chatMultiplayerScreen.querySelector<HTMLElement>(".room-lobby-grid");
     if (shouldPlaceInLobby && lobbyGrid) {
@@ -2185,8 +2429,22 @@ function setupAlchemeChatPanel() {
       chatShell.append(chatForm);
     }
     chatForm.hidden = !chatUiEnabled;
-    chatInput.disabled = isDisabled || chat.status === "connecting";
-    chatSubmitButton.disabled = isDisabled || chat.status === "connecting";
+    chatForm.dataset.chatMode = displayMode;
+    if (displayMode === "composer" || displayMode === "review") {
+      document.body.dataset.chatOverlay = displayMode;
+    } else {
+      delete document.body.dataset.chatOverlay;
+    }
+    chatInput.disabled = isDisabled || chat.status === "connecting" || chat.status === "failed";
+    chatSubmitButton.disabled = isDisabled || chat.status === "connecting" || chat.status === "failed";
+    chatOpenButton.hidden = displayMode !== "compact";
+    chatCloseButton.hidden = displayMode === "compact" || displayMode === "lobby";
+    chatRetryButton.hidden = !chat?.error && chat?.status !== "failed";
+    chatReviewButton.hidden = !runSummaryAvailable;
+    chatReviewButton.disabled = reviewMessages.length === 0;
+    chatReviewButton.textContent = reviewMessages.length
+      ? `${copy.chat.review} · ${reviewMessages.length}`
+      : copy.chat.noReviewMessages;
 
     if (!chatUiEnabled) {
       return;
@@ -2207,12 +2465,17 @@ function setupAlchemeChatPanel() {
     chatStatus.value = chatNotice ?? (chat.error
       ? `${copy.chat.failed}: ${chat.error}`
       : `${localizeStatus(chat.status)} • ${chat.messageCount} ${copy.chat.messages}`);
+    const visibleMessages = displayMode === "review"
+      ? reviewMessages
+      : displayMode === "compact"
+        ? chat.messages.slice(-4)
+        : chat.messages;
     chatLog.innerHTML =
-      chat.messages.length > 0
-        ? chat.messages
+      visibleMessages.length > 0
+        ? visibleMessages
             .map(
-              (message) => `
-                <label class="alcheme-chat-message ${message.isLocal ? "is-local" : ""}">
+              (message) => displayMode === "review" ? `
+                <label class="alcheme-chat-message is-review ${message.isLocal ? "is-local" : ""}">
                   <input type="checkbox" data-envelope-id="${escapeHtml(message.envelopeId)}" ${selectedEnvelopeIds.has(message.envelopeId) ? "checked" : ""} aria-label="${escapeHtml(`${copy.chat.selectMessage} ${message.senderHandle ?? shortenWalletAddress(message.senderPubkey)}`)}" />
                   <span>
                     <strong>${escapeHtml(message.senderHandle ?? (message.isLocal ? "K-27" : shortenWalletAddress(message.senderPubkey)))}</strong>
@@ -2220,12 +2483,19 @@ function setupAlchemeChatPanel() {
                     <span>${escapeHtml(message.text)}</span>
                   </span>
                 </label>
+              ` : `
+                <article class="alcheme-chat-message ${message.isLocal ? "is-local" : ""}">
+                  <span>
+                    <strong>${escapeHtml(message.senderHandle ?? (message.isLocal ? "K-27" : shortenWalletAddress(message.senderPubkey)))}</strong>
+                    <span>${escapeHtml(message.text)}</span>
+                  </span>
+                </article>
               `
             )
             .join("")
         : `<p class="alcheme-chat-empty">${copy.chat.empty}</p>`;
-    renderDraftPreview(chat.messages);
-    renderSourceReceipts();
+    renderDraftPreview(displayMode === "review" ? reviewMessages : []);
+    renderSourceReceipts(displayMode === "review");
   }
 
   function renderDraftPreview(messages: Array<{ envelopeId: string; senderPubkey: string; senderHandle: string | null; text: string }>) {
@@ -2237,7 +2507,7 @@ function setupAlchemeChatPanel() {
     }
     const selected = Array.from(selectedEnvelopeIds).map((id) => visible.get(id)).filter(Boolean) as typeof messages;
     chatDraft.hidden = selected.length === 0;
-    chatSubmitSelection.disabled = selected.length === 0;
+    chatSubmitSelection.disabled = sourceSubmitPending || selected.length === 0;
     const grouped = new Map<string, typeof selected>();
     for (const message of selected) {
       const list = grouped.get(message.senderPubkey) ?? [];
@@ -2251,18 +2521,25 @@ function setupAlchemeChatPanel() {
         ${items.map((item) => `<p>${escapeHtml(item.text)}</p>`).join("")}
       </section>
     `).join("");
-    chatSubmitSelection.textContent = `${copy.chat.submitDraft} · ${selected.length} ${copy.chat.selected}`;
+    chatSubmitSelection.textContent = `${copy.chat.submitCircle} · ${selected.length} ${copy.chat.selected}`;
   }
 
-  function renderSourceReceipts() {
-    chatSourceReceipts.hidden = latestSourceReceipts.length === 0;
-    chatSourceReceipts.innerHTML = latestSourceReceipts.map((receipt) => `
+  function renderSourceReceipts(isReview = false) {
+    chatSourceReceipts.hidden = !isReview || latestSourceReceipts.length === 0;
+    chatSourceReceiptList.innerHTML = latestSourceReceipts.map((receipt) => `
       <article class="alcheme-chat-source-receipt">
         <strong>SourceMaterial #${receipt.sourceMaterialId}</strong>
         <span>${escapeHtml(receipt.senderHandle ?? shortenWalletAddress(receipt.senderPubkey))} · Circle ${receipt.circleId} · ${escapeHtml(receipt.lifecycleStatus)}</span>
         <small>Envelope ${escapeHtml(receipt.envelopeId)}</small>
       </article>
     `).join("");
+  }
+
+  function closeChatOverlay() {
+    chatMode = "compact";
+    delete document.body.dataset.chatOverlay;
+    window.__orbitalFoundry?.setVirtualMoveVector(0, 0);
+    renderChatPanel();
   }
 }
 

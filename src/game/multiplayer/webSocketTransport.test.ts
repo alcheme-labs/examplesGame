@@ -104,4 +104,104 @@ describe("Game WebSocket transport", () => {
     expect(JSON.parse(socket.sent[0])).toMatchObject({ type: "ping", matchId: "room-1" });
     await transport.disconnect();
   });
+
+  it("does not confirm a shared run start until the gateway echoes the canonical host message", async () => {
+    vi.stubGlobal("window", { location: { href: "https://game.test/" } });
+    const socket = new FakeWebSocket();
+    const transport = createWebSocketTransport({
+      roomId: "room-ack",
+      fetch: vi.fn(async () => new Response(JSON.stringify({
+        ticket: "a".repeat(24),
+        expiresAt: "2026-08-27T00:00:30.000Z",
+        roomId: "room-ack",
+        peerId: "host",
+        role: "host",
+        path: "/api/rooms/realtime",
+        protocol: "last-ignition-coop-v2"
+      }), { status: 201, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch,
+      webSocketFactory: () => {
+        queueMicrotask(() => socket.receive({
+          type: "welcome",
+          roomId: "room-ack",
+          peerId: "host",
+          role: "host",
+          displayName: "K-27"
+        }));
+        return socket;
+      },
+      sessionToken: () => "player-session"
+    });
+    await transport.connect("coop:room-ack");
+
+    const runStart = {
+      type: "run-start" as const,
+      protocolVersion: 2 as const,
+      matchId: "room-ack",
+      sender: { id: "host", role: "host" as const, displayName: "K-27" },
+      sentAt: 10,
+      runId: "run-ack",
+      stageId: "restore-ring",
+      startedAt: 10
+    };
+    let confirmed = false;
+    const publish = transport.publish(runStart).then(() => {
+      confirmed = true;
+    });
+    await Promise.resolve();
+
+    expect(confirmed).toBe(false);
+    expect(JSON.parse(socket.sent[0])).toMatchObject({ type: "run-start", runId: "run-ack" });
+
+    socket.receive(runStart);
+    await publish;
+    expect(confirmed).toBe(true);
+    await transport.disconnect();
+  });
+
+  it("rejects a shared run start when the gateway never acknowledges it", async () => {
+    vi.stubGlobal("window", { location: { href: "https://game.test/" } });
+    const socket = new FakeWebSocket();
+    const transport = createWebSocketTransport({
+      roomId: "room-timeout",
+      fetch: vi.fn(async () => new Response(JSON.stringify({
+        ticket: "b".repeat(24),
+        expiresAt: "2026-08-27T00:00:30.000Z",
+        roomId: "room-timeout",
+        peerId: "host",
+        role: "host",
+        path: "/api/rooms/realtime",
+        protocol: "last-ignition-coop-v2"
+      }), { status: 201, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch,
+      webSocketFactory: () => {
+        queueMicrotask(() => socket.receive({
+          type: "welcome",
+          roomId: "room-timeout",
+          peerId: "host",
+          role: "host",
+          displayName: "K-27"
+        }));
+        return socket;
+      },
+      sessionToken: () => "player-session",
+      runStartAckTimeoutMs: 5
+    });
+    await transport.connect("coop:room-timeout");
+
+    await expect(transport.publish({
+      type: "run-start",
+      protocolVersion: 2,
+      matchId: "room-timeout",
+      sender: { id: "host", role: "host", displayName: "K-27" },
+      sentAt: 10,
+      runId: "run-timeout",
+      stageId: "restore-ring",
+      startedAt: 10
+    })).rejects.toThrow("coop_run_start_ack_timeout");
+
+    expect(JSON.parse(socket.sent[0])).toMatchObject({
+      type: "run-start",
+      runId: "run-timeout"
+    });
+    await transport.disconnect();
+  });
 });

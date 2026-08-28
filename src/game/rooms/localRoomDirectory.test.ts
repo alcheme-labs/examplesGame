@@ -93,8 +93,26 @@ describe("local room directory", () => {
 
     expect(url.searchParams.get("voice")).toBe("alcheme");
     expect(url.searchParams.get("alchemeRoomId")).toBe("test-room");
+    expect(url.searchParams.get("alchemeApi")).toBe("http://127.0.0.1:4000/api/v1");
     expect(url.searchParams.get("alchemeApp")).toBe("last-ignition");
+    expect(url.searchParams.get("alchemeRoomType")).toBe("party");
+    expect(url.searchParams.get("coopTransport")).toBeNull();
+    expect(url.searchParams.get("alchemeVoiceProvider")).toBeNull();
     expect(url.searchParams.get("foo")).toBe("bar");
+  });
+
+  it("does not inject local development endpoints or a different transport into production invites", () => {
+    const invite = createInviteUrl({
+      baseUrl: "https://game-demo.alcheme.site/?alchemeRoomId=room-production",
+      roomId: "room-production"
+    });
+    const url = new URL(invite);
+
+    expect(url.origin).toBe("https://game-demo.alcheme.site");
+    expect(url.searchParams.get("alchemeRoomId")).toBe("room-production");
+    expect(url.searchParams.get("alchemeApi")).toBeNull();
+    expect(url.searchParams.get("coopTransport")).toBeNull();
+    expect(url.searchParams.get("alchemeVoiceProvider")).toBeNull();
   });
 
   it("reads room code from invite query params", () => {

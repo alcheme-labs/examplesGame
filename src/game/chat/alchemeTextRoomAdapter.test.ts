@@ -36,7 +36,8 @@ describe("alcheme text room adapter", () => {
               senderHandle: "Morrow",
               text: "Hold the left gate.",
               clientTimestamp: "2026-05-15T16:00:00.000Z",
-              lamport: 1
+              lamport: 1,
+              metadata: { runId: "run-previous" }
             },
             {
               envelopeId: "relay-message",
@@ -72,7 +73,8 @@ describe("alcheme text room adapter", () => {
             senderHandle: "K-27",
             text: "Right gate stable.",
             clientTimestamp: "2026-05-15T16:00:01.000Z",
-            lamport: 2
+            lamport: 2,
+            metadata: { runId: "run-current" }
           }
         }, 201);
       }
@@ -97,6 +99,7 @@ describe("alcheme text room adapter", () => {
         circleId: 130,
         grantExpiresAt: "2026-05-15T18:00:00.000Z"
       }),
+      messageMetadata: () => ({ runId: "run-current" }),
       messageSourceSubmitter,
       wallet: {
         publicKey: "wallet-111",
@@ -119,6 +122,7 @@ describe("alcheme text room adapter", () => {
         {
           senderHandle: "Morrow",
           text: "Hold the left gate.",
+          runId: "run-previous",
           isLocal: false
         }
       ]
@@ -135,14 +139,26 @@ describe("alcheme text room adapter", () => {
     expect(JSON.parse(String(sendCall?.init.body))).toMatchObject({
       text: "Right gate stable.",
       senderHandle: "K-27",
-      senderPubkey: "wallet-111"
+      senderPubkey: "wallet-111",
+      metadata: expect.objectContaining({
+        runId: "run-current"
+      })
     });
+    expect(sent.messages.at(-1)).toMatchObject({ runId: "run-current" });
 
     const sessionCall = calls.find((call) => call.url.endsWith("/communication/sessions"));
     expect(JSON.parse(String(sessionCall?.init.body))).toMatchObject({
       contributionGrant: {
         externalAppId: "last-ignition",
         circleId: 130
+      }
+    });
+    const resolveCall = calls.find((call) => call.url.endsWith("/communication/rooms/resolve"));
+    expect(JSON.parse(String(resolveCall?.init.body))).toMatchObject({
+      metadata: {
+        capabilities: {
+          sourceMaterialSubmission: true
+        }
       }
     });
 

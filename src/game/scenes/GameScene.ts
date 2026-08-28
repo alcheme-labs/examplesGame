@@ -156,6 +156,7 @@ import {
   type CoopPingMessage,
   type CoopReadyMessage,
   type CoopResultMessage,
+  type CoopRunStartMessage,
   type CoopRunResult
 } from "../multiplayer/protocol";
 import type { CoopTransport, CoopTransportState } from "../multiplayer/transport";
@@ -727,6 +728,7 @@ export class GameScene extends Phaser.Scene {
   private coopRemotePresenceSeenAt = new Map<string, number>();
   private guestAppliedSnapshot: GuestAppliedSnapshotState = createEmptyGuestAppliedSnapshotState();
   private selectedCoopStageId: CampaignStage["id"] = "restore-ring";
+  private activeCoopRunId: string | null = null;
   private recoveryCarrierPlayerId: string | null = null;
   private localReviveProgress = 0;
   private latestCompletionReceipt: CompletionReceipt | null = null;
@@ -4588,6 +4590,7 @@ export class GameScene extends Phaser.Scene {
         __debugBreakCoopDataChannelPublish: () => boolean;
         sendAlchemeChatMessage: (text: string) => Promise<void>;
         refreshAlchemeChat: () => Promise<void>;
+        retryAlchemeChat: () => Promise<void>;
         submitAlchemeChatMessages: (envelopeIds: string[]) => Promise<Array<{
           envelopeId: string;
           sourceMaterialId: number;
@@ -4601,6 +4604,7 @@ export class GameScene extends Phaser.Scene {
         hostCoopRoom: () => Promise<void>;
         joinCoopRoom: () => Promise<void>;
         toggleCoopReady: () => void;
+        startCoopRun: () => Promise<void>;
         leaveCoopRoom: () => Promise<void>;
         restart: () => void;
       };
@@ -4714,6 +4718,7 @@ export class GameScene extends Phaser.Scene {
       __debugAddRemotePlayer: (player) => this.debugAddRemotePlayer(player),
       sendAlchemeChatMessage: (text: string) => this.sendAlchemeChatMessage(text),
       refreshAlchemeChat: () => this.refreshAlchemeChat(),
+      retryAlchemeChat: () => this.retryAlchemeChat(),
       submitAlchemeChatMessages: (envelopeIds: string[]) => this.submitAlchemeChatMessages(envelopeIds),
       connectAlchemeWallet: () => this.connectAlchemeWallet(),
       useMockVoice: () => this.useMockVoiceAdapter(),
@@ -4722,6 +4727,7 @@ export class GameScene extends Phaser.Scene {
       hostCoopRoom: () => this.hostDemoCoopRoom(),
       joinCoopRoom: () => this.joinDemoCoopRoom(),
       toggleCoopReady: () => this.toggleDemoCoopReady(),
+      startCoopRun: () => this.startCoopRun(),
       leaveCoopRoom: () => this.leaveDemoCoopRoom(),
       restart: () => this.beginCombatRun(this.currentChassisId)
     };
@@ -5644,6 +5650,7 @@ export class GameScene extends Phaser.Scene {
         parentCircleId: config.parentCircleId,
         appRoomClaim,
         contributionGrant,
+        messageMetadata: () => this.activeCoopRunId ? { runId: this.activeCoopRunId } : {},
         messageSourceSubmitter: createBrowserMessageSourceSubmitter(),
         wallet
       });
@@ -5782,6 +5789,7 @@ export class GameScene extends Phaser.Scene {
     this.coopLastSnapshotPublishAt = 0;
     this.coopInputSequence = 0;
     this.guestAppliedSnapshot = createEmptyGuestAppliedSnapshotState();
+    this.activeCoopRunId = null;
     this.publishedCoopResultKey = null;
     this.appliedCoopResultKey = null;
     this.coopRelayRetryMessages = [];
@@ -5862,6 +5870,7 @@ export class GameScene extends Phaser.Scene {
       this.demoCoopState.role !== "solo"
     ) {
       this.demoCoopState = resetDemoCoopRoom();
+      this.activeCoopRunId = null;
       this.remoteTeamPlayers = [];
       this.coopRemoteInputs.clear();
       if (this.phase !== "menu") {
@@ -5955,6 +5964,11 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
+    if (message.type === "run-start" && message.sender.role === "host") {
+      this.applyCoopRunStart(message);
+      return;
+    }
+
     if (message.type === "input" && this.demoCoopState.role === "host") {
       this.markRemoteCoopPeerOnline(message.sender.id, message.sender.displayName ?? "Morrow");
       this.coopRemoteInputs.set(message.action.playerId, message.action);
@@ -6016,6 +6030,53 @@ export class GameScene extends Phaser.Scene {
       ready: this.demoCoopState.localReady
     };
     this.publishCoopMessage(message);
+  }
+
+  private async startCoopRun() {
+    if (
+      this.demoCoopState.role !== "host" ||
+      !isDemoCoopLaunchReady(this.demoCoopState) ||
+      this.coopTransport?.status !== "connected" ||
+      (this.phase !== "menu" && this.phase !== "briefing")
+    ) {
+      throw new Error("coop_run_not_ready");
+    }
+
+    const now = Date.now();
+    const message: CoopRunStartMessage = {
+      type: "run-start",
+      protocolVersion: COOP_PROTOCOL_VERSION,
+      matchId: this.getCoopMatchId(),
+      sender: this.createCoopSender(),
+      sentAt: now,
+      runId: `run-${now}-${Math.random().toString(36).slice(2, 10)}`,
+      stageId: this.selectedCoopStageId,
+      startedAt: now
+    };
+
+    await this.coopTransport.publish(message);
+    this.applyCoopRunStart(message);
+  }
+
+  private applyCoopRunStart(message: CoopRunStartMessage) {
+    if (
+      message.sender.role !== "host" ||
+      this.activeCoopRunId === message.runId ||
+      (this.phase !== "menu" && this.phase !== "briefing") ||
+      !this.setSelectedCoopStage(message.stageId)
+    ) {
+      return;
+    }
+
+    this.activeCoopRunId = message.runId;
+    this.beginCombatRun(this.currentChassisId);
+    window.dispatchEvent(new CustomEvent("orbital-foundry:coop-run-start", {
+      detail: {
+        runId: message.runId,
+        stageId: message.stageId,
+        startedAt: message.startedAt
+      }
+    }));
   }
 
   private ensureStageForHostSnapshot(stageId: string) {
@@ -6893,7 +6954,7 @@ export class GameScene extends Phaser.Scene {
         roomKey: this.alchemeTextSnapshot.roomKey,
         status: this.alchemeTextActionPending ? "connecting" : this.alchemeTextSnapshot.status,
         messageCount: this.alchemeTextSnapshot.messages.length,
-        messages: this.alchemeTextSnapshot.messages.slice(-6),
+        messages: [...this.alchemeTextSnapshot.messages],
         error: this.alchemeTextSnapshot.error
       };
     }
@@ -7001,6 +7062,14 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  private async retryAlchemeChat() {
+    this.alchemeTextConnection = null;
+    await this.connectAlchemeTextRoom();
+    if (this.alchemeTextSnapshot?.status === "failed") {
+      throw new Error(this.alchemeTextSnapshot.error ?? "Alcheme text room failed");
+    }
+  }
+
   private async submitAlchemeChatMessages(envelopeIds: string[]) {
     if (!this.alchemeTextConnection) {
       throw new Error("Alcheme discussion room is not connected.");
@@ -7012,6 +7081,7 @@ export class GameScene extends Phaser.Scene {
     return {
       ...this.demoCoopState,
       selectedStageId: this.selectedCoopStageId,
+      runId: this.activeCoopRunId,
       launchReady: isDemoCoopLaunchReady(this.demoCoopState)
     };
   }

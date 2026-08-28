@@ -6,6 +6,8 @@ const port = Number(process.env.MOCK_PORT ?? 4010);
 const allowedOrigin = process.env.GAME_ORIGIN ?? "http://127.0.0.1:4174";
 const messagesByRoom = new Map();
 const sourceMaterials = new Map();
+const roomSourceMaterialCapability = new Map();
+const contributionWalletsByRoom = new Map();
 let lamport = 0;
 let sourceId = 900;
 
@@ -21,7 +23,10 @@ const server = createServer(async (request, response) => {
     if (request.method === "GET" && url.pathname === "/__state") {
       json(response, 200, {
         rooms: Object.fromEntries(messagesByRoom),
-        sourceMaterials: Array.from(sourceMaterials.values())
+        sourceMaterials: Array.from(sourceMaterials.values()),
+        contributionWallets: Object.fromEntries(
+          Array.from(contributionWalletsByRoom, ([roomKey, wallets]) => [roomKey, Array.from(wallets)])
+        )
       });
       return;
     }
@@ -30,6 +35,9 @@ const server = createServer(async (request, response) => {
       const body = await readJson(request);
       const roomKey = `external:${body.externalAppId}:${body.roomType}:${body.externalRoomId}`;
       messagesByRoom.set(roomKey, messagesByRoom.get(roomKey) ?? []);
+      if (body.metadata?.capabilities?.sourceMaterialSubmission === true) {
+        roomSourceMaterialCapability.set(roomKey, true);
+      }
       json(response, 200, { room: { roomKey } });
       return;
     }
@@ -48,6 +56,15 @@ const server = createServer(async (request, response) => {
 
     if (request.method === "POST" && url.pathname === "/api/v1/communication/sessions") {
       const body = await readJson(request);
+      if (body.contributionGrant) {
+        if (roomSourceMaterialCapability.get(body.roomKey) !== true) {
+          json(response, 403, { error: "contribution_grant_capability_required" });
+          return;
+        }
+        const wallets = contributionWalletsByRoom.get(body.roomKey) ?? new Set();
+        wallets.add(body.walletPubkey);
+        contributionWalletsByRoom.set(body.roomKey, wallets);
+      }
       const token = `communication-${randomUUID()}`;
       json(response, 201, {
         id: randomUUID(),
@@ -116,6 +133,17 @@ const server = createServer(async (request, response) => {
     const sourceMatch = url.pathname.match(/^\/api\/v1\/external-apps\/([^/]+)\/source-materials$/);
     if (request.method === "POST" && sourceMatch) {
       const body = await readJson(request);
+      const sourceMessage = (messagesByRoom.get(body.roomKey) ?? []).find(
+        (message) => message.envelopeId === body.originRef
+      );
+      if (!sourceMessage) {
+        json(response, 404, { error: "communication_message_not_found" });
+        return;
+      }
+      if (!contributionWalletsByRoom.get(body.roomKey)?.has(sourceMessage.senderPubkey)) {
+        json(response, 403, { error: "communication_contribution_grant_required" });
+        return;
+      }
       const material = {
         id: ++sourceId,
         externalAppId: sourceMatch[1],

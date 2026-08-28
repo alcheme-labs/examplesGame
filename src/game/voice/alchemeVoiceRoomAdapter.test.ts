@@ -123,7 +123,12 @@ describe("alcheme voice room adapter", () => {
       externalAppId: "last-ignition",
       roomType: "party",
       externalRoomId: "coop-restore-ring",
-      walletPubkey: "wallet-111"
+      walletPubkey: "wallet-111",
+      metadata: {
+        capabilities: {
+          sourceMaterialSubmission: true
+        }
+      }
     });
     expect(JSON.parse(String(calls[1].init.body))).toMatchObject({
       walletPubkey: "wallet-111",

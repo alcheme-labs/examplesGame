@@ -117,12 +117,19 @@ export function createInviteUrl(input: {
   const url = new URL(input.baseUrl);
   url.searchParams.set("voice", "alcheme");
   url.searchParams.set("alchemeRoomId", roomId);
-  url.searchParams.set("alchemeApi", input.apiBaseUrl || url.searchParams.get("alchemeApi") || "http://127.0.0.1:4000/api/v1");
-  url.searchParams.set("alchemeApp", input.externalAppId || url.searchParams.get("alchemeApp") || "last-ignition");
-  url.searchParams.set("alchemeRoomType", input.roomType || url.searchParams.get("alchemeRoomType") || "party");
-  url.searchParams.set("coopTransport", input.coopTransport || url.searchParams.get("coopTransport") || "relay");
-  url.searchParams.set("alchemeVoiceProvider", input.voiceProvider || url.searchParams.get("alchemeVoiceProvider") || "stub");
+  setOptionalInviteParam(url, "alchemeApi", input.apiBaseUrl);
+  setOptionalInviteParam(url, "alchemeApp", input.externalAppId);
+  setOptionalInviteParam(url, "alchemeRoomType", input.roomType);
+  setOptionalInviteParam(url, "coopTransport", input.coopTransport);
+  setOptionalInviteParam(url, "alchemeVoiceProvider", input.voiceProvider);
   return url.toString();
+}
+
+function setOptionalInviteParam(url: URL, key: string, value: string | null | undefined) {
+  const normalized = value?.trim();
+  if (normalized) {
+    url.searchParams.set(key, normalized);
+  }
 }
 
 function readRooms(storage: RoomStorageLike | null) {

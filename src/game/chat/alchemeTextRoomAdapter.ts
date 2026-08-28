@@ -15,6 +15,7 @@ export interface AlchemeTextRoomAdapterOptions {
   parentCircleId?: number;
   appRoomClaim?: AlchemeAppRoomClaim | ((input: AlchemeRoomClaimInput) => Promise<AlchemeAppRoomClaim>);
   contributionGrant?: () => CommunicationContributionGrantInput | undefined;
+  messageMetadata?: () => Record<string, unknown>;
   messageSourceSubmitter?: (input: {
     roomId: string;
     envelopeIds: string[];
@@ -40,6 +41,7 @@ export interface AlchemeTextMessage {
   text: string;
   clientTimestamp: string;
   lamport: number;
+  runId: string | null;
   isLocal: boolean;
 }
 
@@ -98,6 +100,7 @@ export function createAlchemeTextRoomAdapter(options: AlchemeTextRoomAdapterOpti
         displayName: input.displayName,
         walletPubkey: options.wallet.publicKey,
         chatClient,
+        messageMetadata: options.messageMetadata,
         sourceMaterialOptions: options.messageSourceSubmitter
           ? {
               submit: options.messageSourceSubmitter
@@ -112,6 +115,11 @@ export function createAlchemeTextRoomAdapter(options: AlchemeTextRoomAdapterOpti
           externalRoomId: input.roomId,
           parentCircleId: options.parentCircleId,
           ttlSec,
+          metadata: {
+            capabilities: {
+              sourceMaterialSubmission: true
+            }
+          },
           walletPubkey: options.wallet.publicKey,
           appRoomClaim: options.appRoomClaim
             ? async () => {
@@ -157,6 +165,7 @@ class AlchemeTextRoomConnectionImpl implements AlchemeTextRoomConnection {
       displayName: string;
       walletPubkey: string;
       chatClient: ReturnType<typeof createAlchemeGameChatClient>;
+      messageMetadata?: NonNullable<AlchemeTextRoomAdapterOptions["messageMetadata"]>;
       sourceMaterialOptions?: {
         submit: NonNullable<AlchemeTextRoomAdapterOptions["messageSourceSubmitter"]>;
       };
@@ -172,6 +181,7 @@ class AlchemeTextRoomConnectionImpl implements AlchemeTextRoomConnection {
     displayName: string;
     walletPubkey: string;
     chatClient: ReturnType<typeof createAlchemeGameChatClient>;
+    messageMetadata?: NonNullable<AlchemeTextRoomAdapterOptions["messageMetadata"]>;
     sourceMaterialOptions?: {
       submit: NonNullable<AlchemeTextRoomAdapterOptions["messageSourceSubmitter"]>;
     };
@@ -216,6 +226,7 @@ class AlchemeTextRoomConnectionImpl implements AlchemeTextRoomConnection {
         text: normalized.slice(0, 240),
         senderHandle: this.input.displayName,
         metadata: {
+          ...this.input.messageMetadata?.(),
           client: "last-ignition",
           externalRoomId: this.roomId
         }
@@ -277,8 +288,13 @@ function mapMessage(message: any, localWalletPubkey: string): AlchemeTextMessage
     text: String(message?.text ?? ""),
     clientTimestamp: String(message?.clientTimestamp ?? new Date().toISOString()),
     lamport: Number.isFinite(Number(message?.lamport)) ? Number(message.lamport) : 0,
+    runId: normalizeRunId(message?.metadata?.runId),
     isLocal: String(message?.senderPubkey ?? "") === localWalletPubkey
   };
+}
+
+function normalizeRunId(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, 160) : null;
 }
 
 function isMachineRelayMessage(message: unknown) {

@@ -180,7 +180,7 @@ export function createGameRealtimeGateway(options: GameRealtimeGatewayOptions) {
       }
       try {
         const canonical = canonicalizeMessage(message, identity, peers);
-        broadcastMessage(identity.roomId, canonical, socket);
+        broadcastMessage(identity.roomId, canonical, socket, canonical.type === "run-start");
       } catch {
         socket.close(1008, "message-scope-forbidden");
       }
@@ -241,10 +241,10 @@ export function createGameRealtimeGateway(options: GameRealtimeGatewayOptions) {
     } as CoopMessage;
   }
 
-  function broadcastMessage(roomId: string, message: CoopMessage, sender: WebSocket) {
+  function broadcastMessage(roomId: string, message: CoopMessage, sender: WebSocket, includeSender = false) {
     const payload = encodeCoopMessage(message);
     for (const peer of roomPeers.get(roomId)?.values() ?? []) {
-      if (peer.socket !== sender) {
+      if (includeSender || peer.socket !== sender) {
         sendPayload(peer.socket, payload);
       }
     }

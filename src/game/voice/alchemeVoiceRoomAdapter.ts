@@ -114,6 +114,11 @@ export function createAlchemeVoiceRoomAdapter(options: AlchemeVoiceRoomAdapterOp
         externalRoomId: input.roomId,
         parentCircleId: options.parentCircleId,
         ttlSec,
+        metadata: {
+          capabilities: {
+            sourceMaterialSubmission: true
+          }
+        },
         walletPubkey: options.wallet.publicKey,
         appRoomClaim: options.appRoomClaim
           ? async () => {
