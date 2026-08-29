@@ -16,6 +16,22 @@ const guestContext = await browser.newContext({ viewport });
 await hostContext.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(gameUrl).origin });
 const hostPage = await hostContext.newPage();
 const guestPage = await guestContext.newPage();
+await guestPage.addInitScript(() => {
+  const NativeWebSocket = window.WebSocket;
+  const realtimeSockets = [];
+  Object.defineProperty(window, "__lastIgnitionTestRealtimeSockets", {
+    value: realtimeSockets,
+    configurable: false
+  });
+  window.WebSocket = class TestableWebSocket extends NativeWebSocket {
+    constructor(url, protocols) {
+      super(url, protocols);
+      if (String(url).includes("/api/rooms/realtime")) {
+        realtimeSockets.push(this);
+      }
+    }
+  };
+});
 const errors = [];
 let expectedChatFailureConsoleErrors = 0;
 for (const [label, page] of [["host", hostPage], ["guest", guestPage]]) {
@@ -203,6 +219,17 @@ try {
   await hostPage.click("#alcheme-chat-cancel-button");
   await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "compact");
 
+  const before = await hostPage.evaluate(() => window.__orbitalFoundry.getSnapshot());
+  await guestPage.evaluate(() => window.__orbitalFoundry.setVirtualMoveVector(1, 0));
+  await guestPage.waitForTimeout(800);
+  await guestPage.evaluate(() => window.__orbitalFoundry.setVirtualMoveVector(0, 0));
+  await hostPage.waitForFunction((initialX) => {
+    const remote = window.__orbitalFoundry?.getSnapshot().team?.players.find((player) => !player.isLocal);
+    return Boolean(remote && remote.x > initialX);
+  }, before.team.players.find((player) => !player.isLocal).x);
+  await hostPage.evaluate(() => window.__orbitalFoundry.forceSummary(true));
+  await hostPage.waitForSelector("#run-chat-review-button:not([hidden])");
+
   let failNextHostChatSend = true;
   expectedChatFailureConsoleErrors = 1;
   await hostPage.route("**/communication/rooms/**/messages", async (route) => {
@@ -249,8 +276,45 @@ try {
   ) {
     throw new Error(`failed chat cannot reopen as a focusable mobile composer: ${JSON.stringify(failedChatComposer)}`);
   }
-  await hostPage.click("#alcheme-chat-retry-button");
-  await hostPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().chat?.status === "connected");
+  if (await hostPage.locator("#alcheme-chat-form button[type=submit]").isDisabled()) {
+    throw new Error("a recoverable chat failure leaves Send disabled");
+  }
+
+  const capturedGuestSocketCount = await guestPage.evaluate(() => window.__lastIgnitionTestRealtimeSockets?.length ?? 0);
+  if (capturedGuestSocketCount < 1) {
+    throw new Error("guest realtime socket was not captured for the reconnect scenario");
+  }
+  await guestPage.evaluate(() => {
+    window.__lastIgnitionTestRealtimeSockets.at(-1)?.close(4003, "test-network-drop");
+  });
+  await Promise.all([
+    hostPage.waitForFunction(() => (
+      window.__orbitalFoundry?.getSnapshot().coop?.role === "host" &&
+      window.__orbitalFoundry?.getSnapshot().coop?.players.length === 1 &&
+      document.querySelector("#alcheme-chat-input")?.value === "Keep this exact message for retry."
+    )),
+    guestPage.waitForFunction(() => (
+      window.__orbitalFoundry?.getSnapshot().coop?.role === "guest" &&
+      document.body.dataset.shellMode === "game"
+    ))
+  ]);
+  await Promise.all([
+    hostPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().coop?.players.length === 2),
+    guestPage.waitForFunction(() => {
+      const snapshot = window.__orbitalFoundry?.getSnapshot();
+      return (
+        document.body.dataset.shellMode === "game" &&
+        snapshot?.coop?.role === "guest" &&
+        snapshot?.coop?.players.length === 2 &&
+        snapshot?.sync?.status === "connected"
+      );
+    }),
+    guestPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().sync?.status === "connected")
+  ]);
+  const guestRealtimeConnectionCount = await guestPage.evaluate(() => window.__lastIgnitionTestRealtimeSockets?.length ?? 0);
+  if (guestRealtimeConnectionCount < 2) {
+    throw new Error(`guest did not open a replacement realtime socket: ${guestRealtimeConnectionCount}`);
+  }
   await hostPage.click("#alcheme-chat-form button[type=submit]");
   await hostPage.waitForFunction(() => (
     document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "compact" &&
@@ -258,14 +322,6 @@ try {
     window.__orbitalFoundry?.getSnapshot().chat?.messageCount === 3
   ));
   await hostPage.screenshot({ path: `${artifactDir}/host-game-compact.png`, fullPage: true });
-  const before = await hostPage.evaluate(() => window.__orbitalFoundry.getSnapshot());
-  await guestPage.evaluate(() => window.__orbitalFoundry.setVirtualMoveVector(1, 0));
-  await guestPage.waitForTimeout(800);
-  await guestPage.evaluate(() => window.__orbitalFoundry.setVirtualMoveVector(0, 0));
-  await hostPage.waitForFunction((initialX) => {
-    const remote = window.__orbitalFoundry?.getSnapshot().team?.players.find((player) => !player.isLocal);
-    return Boolean(remote && remote.x > initialX);
-  }, before.team.players.find((player) => !player.isLocal).x);
 
   const hostSnapshot = await hostPage.evaluate(() => window.__orbitalFoundry.getSnapshot());
   const guestSnapshot = await guestPage.evaluate(() => window.__orbitalFoundry.getSnapshot());
@@ -278,8 +334,6 @@ try {
     throw new Error("run discussion was submitted automatically before the player opened review");
   }
 
-  await hostPage.evaluate(() => window.__orbitalFoundry.forceSummary(true));
-  await hostPage.waitForSelector("#run-chat-review-button:not([hidden])");
   await hostPage.click("#run-chat-review-button");
   await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "review");
   const sourceCheckboxes = hostPage.locator("#alcheme-chat-log input[type=checkbox]");
@@ -325,9 +379,9 @@ try {
   }
   await hostPage.close();
   await guestPage.waitForFunction(() => (
-    document.body.dataset.shellMode === "multiplayer-prep" &&
-    window.__orbitalFoundry?.getSnapshot().coop?.role === "solo" &&
-    document.querySelector("#room-lobby-status")?.value?.includes("host-disconnected")
+    document.body.dataset.shellMode === "game" &&
+    window.__orbitalFoundry?.getSnapshot().coop?.role === "guest" &&
+    window.__orbitalFoundry?.getSnapshot().coop?.players.length === 1
   ));
   await guestPage.waitForFunction(async (closedRoomId) => {
     const response = await fetch("/api/rooms");
@@ -342,7 +396,6 @@ try {
     const snapshot = window.__orbitalFoundry?.getSnapshot();
     return snapshot?.coop?.role === "host" && snapshot?.sync?.status === "connected";
   });
-  await guestPage.click("#room-join-button");
   await Promise.all([
     returnedHostPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().coop?.players.length === 2),
     guestPage.waitForFunction(() => {
@@ -356,7 +409,7 @@ try {
     hostPeerId: hostSnapshot.coop.localPeerId,
     guestPeerId: guestSnapshot.coop.localPeerId,
     sourceMaterialIds: roomSources.map((source) => source.id),
-    hostDisconnectFailedClosed: true,
+    guestStayedInGameDuringHostReconnectGrace: true,
     hostDisconnectRetainedRoom: true,
     hostReconnectedBeforeRoomExpiry: true,
     noConsentResult,

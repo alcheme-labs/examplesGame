@@ -27,7 +27,111 @@ class FakeWebSocket {
 }
 
 describe("Game WebSocket transport", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("reconnects after a transient socket loss without dropping the active co-op session", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { location: { href: "https://game.test/" } });
+    const sockets = [new FakeWebSocket(), new FakeWebSocket()];
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      ticket: "r".repeat(24),
+      expiresAt: "2026-08-29T00:00:30.000Z",
+      roomId: "room-reconnect",
+      peerId: "host",
+      role: "host",
+      path: "/api/rooms/realtime",
+      protocol: "last-ignition-coop-v2"
+    }), { status: 201, headers: { "Content-Type": "application/json" } }));
+    let socketIndex = 0;
+    const transport = createWebSocketTransport({
+      roomId: "room-reconnect",
+      fetch: fetchImpl as unknown as typeof fetch,
+      webSocketFactory: () => {
+        const socket = sockets[socketIndex++];
+        queueMicrotask(() => socket.receive({
+          type: "welcome",
+          roomId: "room-reconnect",
+          peerId: "host",
+          role: "host",
+          displayName: "K-27"
+        }));
+        return socket;
+      },
+      sessionToken: () => "player-session",
+      reconnectDelaysMs: [10]
+    });
+    const states: CoopTransportState[] = [];
+    const received: CoopMessage[] = [];
+    transport.subscribeState?.((state) => states.push(state));
+    transport.subscribe((event) => received.push(event.message));
+    await transport.connect("coop:room-reconnect");
+
+    sockets[0].close(1006, "network-lost");
+    expect(transport.status).toBe("connecting");
+    expect(states.at(-1)).toMatchObject({ status: "connecting", reason: "reconnecting" });
+    await vi.advanceTimersByTimeAsync(10);
+    await Promise.resolve();
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(transport.status).toBe("connected");
+    sockets[1].receive({
+      type: "ready",
+      protocolVersion: 2,
+      matchId: "room-reconnect",
+      sender: { id: "player-two", role: "player", displayName: "Morrow" },
+      sentAt: 2,
+      ready: true
+    });
+    expect(received).toMatchObject([{ type: "ready", sender: { id: "player-two" } }]);
+    expect(states.some((state) => state.status === "disconnected" || state.status === "failed")).toBe(false);
+    await transport.disconnect();
+  });
+
+  it("treats an authoritative room close as terminal instead of reconnecting forever", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { location: { href: "https://game.test/" } });
+    const socket = new FakeWebSocket();
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      ticket: "x".repeat(24),
+      expiresAt: "2026-08-29T00:00:30.000Z",
+      roomId: "room-closed",
+      peerId: "player-two",
+      role: "player",
+      path: "/api/rooms/realtime",
+      protocol: "last-ignition-coop-v2"
+    }), { status: 201, headers: { "Content-Type": "application/json" } }));
+    const transport = createWebSocketTransport({
+      roomId: "room-closed",
+      fetch: fetchImpl as unknown as typeof fetch,
+      webSocketFactory: () => {
+        queueMicrotask(() => socket.receive({
+          type: "welcome",
+          roomId: "room-closed",
+          peerId: "player-two",
+          role: "player",
+          displayName: "Morrow"
+        }));
+        return socket;
+      },
+      sessionToken: () => "player-session",
+      reconnectDelaysMs: [10]
+    });
+    const states: CoopTransportState[] = [];
+    transport.subscribeState?.((state) => states.push(state));
+    await transport.connect("coop:room-closed");
+
+    socket.receive({ type: "room-closed", roomId: "room-closed", reason: "host-disconnected" });
+    socket.close(4002, "host-disconnected");
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(transport.status).toBe("disconnected");
+    expect(states.at(-1)).toMatchObject({ status: "disconnected", reason: "host-disconnected" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await transport.disconnect();
+  });
 
   it("uses a player ticket, adopts server identity, reports presence, and exchanges co-op messages", async () => {
     vi.stubGlobal("window", { location: { href: "https://game.test/" } });

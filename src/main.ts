@@ -2255,7 +2255,7 @@ function setupAlchemeChatPanel() {
     event.preventDefault();
     const text = chatInput.value.trim();
     const chat = window.__orbitalFoundry?.getSnapshot().chat ?? null;
-    if (!text || !window.__orbitalFoundry || !chat || chat.status !== "connected" || chatSendPending) {
+    if (!text || !window.__orbitalFoundry || !chat || chat.status === "disabled" || chat.status === "connecting" || chatSendPending) {
       return;
     }
 
@@ -2447,7 +2447,7 @@ function setupAlchemeChatPanel() {
     }
     const canDraft = !isDisabled;
     chatInput.disabled = !canDraft || chatSendPending;
-    chatSubmitButton.disabled = !chat || chat.status !== "connected" || chatSendPending;
+    chatSubmitButton.disabled = isDisabled || chat.status === "connecting" || chatSendPending;
     chatOpenButton.disabled = !canDraft;
     chatOpenButton.hidden = displayMode !== "compact";
     chatCloseButton.hidden = displayMode === "compact" || displayMode === "lobby";

@@ -17,6 +17,7 @@ import {
 } from "../game/multiplayer/webSocketProtocol";
 
 const DEFAULT_TICKET_TTL_MS = 30_000;
+const DEFAULT_HOST_RECONNECT_GRACE_MS = 60_000;
 const MAX_BUFFERED_BYTES = 512 * 1024;
 
 export interface RealtimeRoomMember {
@@ -30,6 +31,8 @@ export interface GameRealtimeGatewayOptions {
   now?: () => number;
   randomToken?: () => string;
   ticketTtlMs?: number;
+  hostReconnectGraceMs?: number;
+  onRoomActivity?: (roomId: string, walletPubkey: string) => void;
 }
 
 interface StoredTicket {
@@ -49,8 +52,10 @@ export function createGameRealtimeGateway(options: GameRealtimeGatewayOptions) {
   const now = options.now ?? (() => Date.now());
   const randomToken = options.randomToken ?? (() => randomBytes(24).toString("base64url"));
   const ticketTtlMs = options.ticketTtlMs ?? DEFAULT_TICKET_TTL_MS;
+  const hostReconnectGraceMs = options.hostReconnectGraceMs ?? DEFAULT_HOST_RECONNECT_GRACE_MS;
   const tickets = new Map<string, StoredTicket>();
   const roomPeers = new Map<string, Map<string, ConnectedPeer>>();
+  const hostReconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const webSocketServer = new WebSocketServer({
     noServer: true,
     clientTracking: false,
@@ -141,6 +146,10 @@ export function createGameRealtimeGateway(options: GameRealtimeGatewayOptions) {
   };
 
   const close = () => {
+    for (const timer of hostReconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    hostReconnectTimers.clear();
     for (const peers of roomPeers.values()) {
       for (const peer of peers.values()) {
         peer.socket.close(1001, "server-shutdown");
@@ -152,6 +161,10 @@ export function createGameRealtimeGateway(options: GameRealtimeGatewayOptions) {
   };
 
   function connectPeer(socket: WebSocket, identity: StoredTicket) {
+    options.onRoomActivity?.(identity.roomId, identity.walletPubkey);
+    if (identity.role === "host") {
+      clearHostReconnectTimer(identity.roomId);
+    }
     const peers = roomPeers.get(identity.roomId) ?? new Map<string, ConnectedPeer>();
     roomPeers.set(identity.roomId, peers);
     const previous = peers.get(identity.peerId);
@@ -180,6 +193,7 @@ export function createGameRealtimeGateway(options: GameRealtimeGatewayOptions) {
       }
       try {
         const canonical = canonicalizeMessage(message, identity, peers);
+        options.onRoomActivity?.(identity.roomId, identity.walletPubkey);
         broadcastMessage(identity.roomId, canonical, socket, canonical.type === "run-start");
       } catch {
         socket.close(1008, "message-scope-forbidden");
@@ -192,22 +206,47 @@ export function createGameRealtimeGateway(options: GameRealtimeGatewayOptions) {
       }
       peers.delete(identity.peerId);
       if (identity.role === "host") {
-        for (const remaining of peers.values()) {
-          sendControl(remaining.socket, {
-            type: "room-closed",
-            roomId: identity.roomId,
-            reason: "host-disconnected"
-          });
-          remaining.socket.close(4002, "host-disconnected");
-        }
-        peers.clear();
+        broadcastPresence(identity.roomId);
+        scheduleHostReconnectExpiry(identity.roomId, peers);
+        return;
       }
       if (peers.size === 0) {
-        roomPeers.delete(identity.roomId);
+        if (!hostReconnectTimers.has(identity.roomId)) {
+          roomPeers.delete(identity.roomId);
+        }
       } else {
         broadcastPresence(identity.roomId);
       }
     });
+  }
+
+  function scheduleHostReconnectExpiry(roomId: string, peers: Map<string, ConnectedPeer>) {
+    clearHostReconnectTimer(roomId);
+    const timer = setTimeout(() => {
+      hostReconnectTimers.delete(roomId);
+      if (Array.from(peers.values()).some((peer) => peer.role === "host")) {
+        return;
+      }
+      for (const remaining of peers.values()) {
+        sendControl(remaining.socket, {
+          type: "room-closed",
+          roomId,
+          reason: "host-disconnected"
+        });
+        remaining.socket.close(4002, "host-disconnected");
+      }
+      peers.clear();
+      roomPeers.delete(roomId);
+    }, Math.max(0, hostReconnectGraceMs));
+    hostReconnectTimers.set(roomId, timer);
+  }
+
+  function clearHostReconnectTimer(roomId: string) {
+    const timer = hostReconnectTimers.get(roomId);
+    if (timer) {
+      clearTimeout(timer);
+      hostReconnectTimers.delete(roomId);
+    }
   }
 
   function canonicalizeMessage(

@@ -39,6 +39,36 @@ function decodeClaimPayload(claim: { payload: string }) {
 }
 
 describe("thin app server", () => {
+  it("renews an active room when a canonical member is used by realtime", async () => {
+    let currentTime = 1_000;
+    const server = createThinAppServer({
+      externalAppId: "last-ignition",
+      roomType: "party",
+      allowedCircleIds: [130],
+      roomTtlMs: 50,
+      now: () => currentTime,
+      nonce: () => "nonce-active-room",
+      signer: async () => "signature"
+    });
+    await requestJson(server, "/api/rooms/create", {
+      roomId: "room-active",
+      hostWalletPubkey: "wallet-host",
+      stageId: "restore-ring"
+    });
+
+    currentTime = 1_040;
+    expect(server.getRoomMember("room-active", "wallet-host")).toMatchObject({ role: "host" });
+    currentTime = 1_080;
+    const claim = await requestJson(server, "/api/alcheme-room-claim", {
+      externalAppId: "last-ignition",
+      roomType: "party",
+      externalRoomId: "room-active",
+      walletPubkey: "wallet-host"
+    });
+
+    expect(claim.response.status).toBe(200);
+  });
+
   it("creates and lists short-lived 2-3 player rooms", async () => {
     const { server } = createServer();
 

@@ -137,7 +137,11 @@ export function createThinAppServer(options: ThinAppServerOptions) {
   };
 
   const getRoomMember = (roomId: string, walletPubkey: string) => {
-    const member = requireRoomMember(rooms, roomId, walletPubkey, config.now());
+    const now = config.now();
+    const room = requireRoom(rooms, roomId, now);
+    const member = requireRoomMember(rooms, roomId, walletPubkey, now);
+    room.updatedAt = now;
+    room.expiresAt = now + config.roomTtlMs;
     return { ...member };
   };
 
@@ -148,7 +152,7 @@ export function createThinAppServer(options: ThinAppServerOptions) {
     const walletPubkey = readRequiredString(input.walletPubkey, "walletPubkey");
     const role = externalRoomId === DIRECTORY_ROOM_ID
       ? "member"
-      : requireRoomMember(rooms, externalRoomId, walletPubkey, config.now()).role;
+      : getRoomMember(externalRoomId, walletPubkey).role;
 
     return signAppRoomClaim({
       serverKeyVersion: config.serverKeyVersion,
@@ -168,7 +172,7 @@ export function createThinAppServer(options: ThinAppServerOptions) {
     const roomKey = readRequiredString(input.roomKey, "roomKey");
     const roomId = readExternalRoomIdFromRoomKey(roomKey, config);
     const submittedByPubkey = readRequiredString(input.submittedByPubkey, "submittedByPubkey");
-    requireRoomMember(rooms, roomId, submittedByPubkey, config.now());
+    getRoomMember(roomId, submittedByPubkey);
     const targetCircleId = readAllowedCircleId(config, input.targetCircleId);
 
     return signSourceSubmissionClaim({
@@ -209,7 +213,7 @@ export function createThinAppServer(options: ThinAppServerOptions) {
     const walletPubkey = readOptionalString(input.walletPubkey);
     const purpose = readRequiredString(input.purpose, "purpose");
     if (walletPubkey) {
-      requireRoomMember(rooms, roomId, walletPubkey, config.now());
+      getRoomMember(roomId, walletPubkey);
     } else if (roomId !== "community-public" || purpose !== "game_community_public") {
       readRequiredString(input.walletPubkey, "walletPubkey");
     }

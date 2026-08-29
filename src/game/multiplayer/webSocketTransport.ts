@@ -32,6 +32,7 @@ export function createWebSocketTransport(options: {
   webSocketFactory?: (url: string, protocols: string[]) => WebSocketLike;
   sessionToken?: () => string | null;
   runStartAckTimeoutMs?: number;
+  reconnectDelaysMs?: readonly number[];
 }): CoopTransport {
   const fetchImpl = options.fetch ?? fetch;
   const webSocketFactory = options.webSocketFactory ?? ((url, protocols) => new WebSocket(url, protocols));
@@ -42,7 +43,12 @@ export function createWebSocketTransport(options: {
   let identity: CoopTransportIdentity | null = null;
   let peers: CoopTransportPeer[] = [];
   let intentionalDisconnect = false;
+  let terminalRoomClose = false;
   const runStartAckTimeoutMs = options.runStartAckTimeoutMs ?? 3_000;
+  const reconnectDelaysMs = options.reconnectDelaysMs ?? [250, 750, 1_500, 3_000, 5_000, 10_000, 20_000, 30_000];
+  let reconnectAttempt = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let socketGeneration = 0;
   const pendingRunStartAcks = new Map<string, {
     resolve: () => void;
     reject: (error: Error) => void;
@@ -70,136 +76,20 @@ export function createWebSocketTransport(options: {
       return status;
     },
     async connect(topic: string) {
+      intentionalDisconnect = true;
+      terminalRoomClose = false;
+      clearReconnectTimer();
       await disconnectSocket();
       intentionalDisconnect = false;
       currentTopic = topic;
-      status = "connecting";
-      notifyState();
-
-      const token = sessionToken();
-      if (!token) {
+      reconnectAttempt = 0;
+      try {
+        await openSocket();
+      } catch (error) {
         status = "failed";
-        notifyState("player-session-required");
-        throw new Error("player_session_required");
+        notifyState(error instanceof Error ? error.message : "realtime_connect_failed");
+        throw error;
       }
-      const response = await fetchImpl("/api/rooms/realtime-ticket", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({ roomId: options.roomId })
-      });
-      const ticket = await readTicket(response, options.roomId);
-      identity = {
-        roomId: ticket.roomId,
-        peerId: ticket.peerId,
-        role: ticket.role,
-        displayName: ticket.role === "host" ? "K-27" : "Morrow"
-      };
-      const socketUrl = createSocketUrl(ticket.path);
-      const created = webSocketFactory(socketUrl, [
-        ticket.protocol,
-        `${GAME_REALTIME_TICKET_PROTOCOL_PREFIX}${ticket.ticket}`
-      ]);
-      socket = created;
-
-      await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        const fail = (error: Error) => {
-          if (!settled) {
-            settled = true;
-            reject(error);
-          }
-        };
-        created.onmessage = (event) => {
-          if (typeof event.data !== "string") {
-            return;
-          }
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(event.data);
-          } catch {
-            parsed = null;
-          }
-          const control = parseGameRealtimeControlMessage(parsed);
-          if (control?.type === "welcome") {
-            if (
-              control.roomId !== ticket.roomId ||
-              control.peerId !== ticket.peerId ||
-              control.role !== ticket.role
-            ) {
-              created.close(1008, "welcome-scope-mismatch");
-              fail(new Error("realtime_welcome_scope_mismatch"));
-              return;
-            }
-            identity = {
-              roomId: control.roomId,
-              peerId: control.peerId,
-              role: control.role,
-              displayName: control.displayName
-            };
-            status = "connected";
-            notifyState();
-            if (!settled) {
-              settled = true;
-              resolve();
-            }
-            return;
-          }
-          if (control?.type === "presence") {
-            if (control.roomId === options.roomId) {
-              peers = control.peers;
-              notifyState();
-            }
-            return;
-          }
-          if (control?.type === "room-closed") {
-            status = "disconnected";
-            notifyState(control.reason);
-            return;
-          }
-
-          const message = decodeCoopMessage(event.data);
-          if (!message || status !== "connected") {
-            return;
-          }
-          if (message.type === "run-start" && message.sender.id === identity?.peerId) {
-            const pending = pendingRunStartAcks.get(message.runId);
-            if (pending) {
-              clearTimeout(pending.timeout);
-              pendingRunStartAcks.delete(message.runId);
-              pending.resolve();
-            }
-            return;
-          }
-          const transportEvent: CoopTransportEvent = {
-            topic: currentTopic,
-            message,
-            receivedAt: Date.now()
-          };
-          for (const handler of messageHandlers) {
-            handler(transportEvent);
-          }
-        };
-        created.onerror = () => {
-          if (status === "connecting") {
-            status = "failed";
-            notifyState("websocket-error");
-            fail(new Error("realtime_websocket_failed"));
-          }
-        };
-        created.onclose = (event) => {
-          socket = null;
-          peers = [];
-          if (!intentionalDisconnect) {
-            status = status === "connecting" ? "failed" : "disconnected";
-            notifyState(event.reason || `websocket-close-${event.code}`);
-            rejectPendingRunStarts(new Error(event.reason || "realtime_websocket_closed"));
-            fail(new Error("realtime_websocket_closed"));
-          }
-        };
-      });
     },
     async publish(message: CoopMessage) {
       if (status !== "connected" || !socket || socket.readyState !== 1) {
@@ -239,6 +129,8 @@ export function createWebSocketTransport(options: {
     },
     async disconnect() {
       intentionalDisconnect = true;
+      terminalRoomClose = false;
+      clearReconnectTimer();
       rejectPendingRunStarts(new Error("realtime_disconnected"));
       await disconnectSocket();
       currentTopic = "";
@@ -251,12 +143,176 @@ export function createWebSocketTransport(options: {
     }
   };
 
+  async function openSocket() {
+    const generation = ++socketGeneration;
+    status = "connecting";
+    notifyState(reconnectAttempt > 0 ? "reconnecting" : undefined);
+
+    const token = sessionToken();
+    if (!token) {
+      throw new Error("player_session_required");
+    }
+    const response = await fetchImpl("/api/rooms/realtime-ticket", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ roomId: options.roomId })
+    });
+    const ticket = await readTicket(response, options.roomId);
+    if (intentionalDisconnect || generation !== socketGeneration) {
+      throw new Error("realtime_connect_cancelled");
+    }
+    identity = {
+      roomId: ticket.roomId,
+      peerId: ticket.peerId,
+      role: ticket.role,
+      displayName: ticket.role === "host" ? "K-27" : "Morrow"
+    };
+    const socketUrl = createSocketUrl(ticket.path);
+    const created = webSocketFactory(socketUrl, [
+      ticket.protocol,
+      `${GAME_REALTIME_TICKET_PROTOCOL_PREFIX}${ticket.ticket}`
+    ]);
+    socket = created;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const fail = (error: Error) => {
+        if (!settled) {
+          settled = true;
+          reject(error);
+        }
+      };
+      created.onmessage = (event) => {
+        if (generation !== socketGeneration || typeof event.data !== "string") {
+          return;
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(event.data);
+        } catch {
+          parsed = null;
+        }
+        const control = parseGameRealtimeControlMessage(parsed);
+        if (control?.type === "welcome") {
+          if (
+            control.roomId !== ticket.roomId ||
+            control.peerId !== ticket.peerId ||
+            control.role !== ticket.role
+          ) {
+            created.close(1008, "welcome-scope-mismatch");
+            fail(new Error("realtime_welcome_scope_mismatch"));
+            return;
+          }
+          identity = {
+            roomId: control.roomId,
+            peerId: control.peerId,
+            role: control.role,
+            displayName: control.displayName
+          };
+          reconnectAttempt = 0;
+          status = "connected";
+          notifyState();
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+          return;
+        }
+        if (control?.type === "presence") {
+          if (control.roomId === options.roomId) {
+            peers = control.peers;
+            notifyState();
+          }
+          return;
+        }
+        if (control?.type === "room-closed") {
+          terminalRoomClose = true;
+          clearReconnectTimer();
+          rejectPendingRunStarts(new Error(control.reason));
+          status = "disconnected";
+          notifyState(control.reason);
+          return;
+        }
+
+        const message = decodeCoopMessage(event.data);
+        if (!message || status !== "connected") {
+          return;
+        }
+        if (message.type === "run-start" && message.sender.id === identity?.peerId) {
+          const pending = pendingRunStartAcks.get(message.runId);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            pendingRunStartAcks.delete(message.runId);
+            pending.resolve();
+          }
+          return;
+        }
+        const transportEvent: CoopTransportEvent = {
+          topic: currentTopic,
+          message,
+          receivedAt: Date.now()
+        };
+        for (const handler of messageHandlers) {
+          handler(transportEvent);
+        }
+      };
+      created.onerror = () => {
+        fail(new Error("realtime_websocket_failed"));
+      };
+      created.onclose = (event) => {
+        if (socket === created) {
+          socket = null;
+        }
+        if (intentionalDisconnect || terminalRoomClose || generation !== socketGeneration) {
+          return;
+        }
+        const reason = event.reason || `websocket-close-${event.code}`;
+        rejectPendingRunStarts(new Error(reason));
+        if (!settled) {
+          fail(new Error("realtime_websocket_closed"));
+          return;
+        }
+        scheduleReconnect();
+      };
+    });
+  }
+
+  function scheduleReconnect() {
+    if (intentionalDisconnect || reconnectTimer || !currentTopic) {
+      return;
+    }
+    const delay = reconnectDelaysMs[reconnectAttempt];
+    if (delay === undefined) {
+      status = "disconnected";
+      notifyState("realtime_reconnect_exhausted");
+      return;
+    }
+    reconnectAttempt += 1;
+    status = "connecting";
+    notifyState("reconnecting");
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      void openSocket().catch(() => scheduleReconnect());
+    }, Math.max(0, delay));
+  }
+
+  function clearReconnectTimer() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
   async function disconnectSocket() {
     if (!socket) {
       return;
     }
     const active = socket;
     socket = null;
+    socketGeneration += 1;
     active.close(1000, "client-disconnect");
   }
 
