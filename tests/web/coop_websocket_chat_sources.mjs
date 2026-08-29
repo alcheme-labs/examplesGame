@@ -34,7 +34,25 @@ await guestPage.addInitScript(() => {
 });
 const errors = [];
 let expectedChatFailureConsoleErrors = 0;
+let gameplayCommunicationWrites = 0;
+const communicationRequests = [];
 for (const [label, page] of [["host", hostPage], ["guest", guestPage]]) {
+  page.on("request", (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.includes("/communication/")) {
+      communicationRequests.push({
+        label,
+        method: request.method(),
+        pathname
+      });
+    }
+    if (
+      request.method() === "POST" &&
+      /\/communication\/rooms\/[^/]+\/messages$/.test(pathname)
+    ) {
+      gameplayCommunicationWrites += 1;
+    }
+  });
   page.on("console", (message) => {
     if (message.type() !== "error") return;
     if (expectedChatFailureConsoleErrors > 0 && message.text().includes("503")) {
@@ -148,6 +166,7 @@ try {
   await guestPage.waitForFunction((activeRoomId) => (
     document.querySelector(`[data-room-id="${CSS.escape(activeRoomId)}"]`)?.textContent?.includes("2/3")
   ), roomId);
+  const communicationRequestCountBeforeLaunch = communicationRequests.length;
 
   await hostPage.click("#room-ready-button");
   await guestPage.click("#room-ready-button");
@@ -190,6 +209,8 @@ try {
     hostPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().phase === "combat"),
     guestPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().phase === "combat")
   ]);
+  const launchCommunicationRequests = communicationRequests.slice(communicationRequestCountBeforeLaunch);
+  assertOnlyBoundedChatRefreshes(launchCommunicationRequests, "Ready or gameplay launch");
   await hostPage.click("#alcheme-chat-open-button");
   await hostPage.fill("#alcheme-chat-input", "Hold the left gate before charging.");
   await hostPage.click("#alcheme-chat-form button[type=submit]");
@@ -218,6 +239,11 @@ try {
   await hostPage.screenshot({ path: `${artifactDir}/host-game-composer.png`, fullPage: true });
   await hostPage.click("#alcheme-chat-cancel-button");
   await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "compact");
+  if (gameplayCommunicationWrites !== 2) {
+    throw new Error(`expected exactly two intentional chat writes, got ${gameplayCommunicationWrites}`);
+  }
+  gameplayCommunicationWrites = 0;
+  const communicationRequestCountBeforeMovement = communicationRequests.length;
 
   const before = await hostPage.evaluate(() => window.__orbitalFoundry.getSnapshot());
   await guestPage.evaluate(() => window.__orbitalFoundry.setVirtualMoveVector(1, 0));
@@ -227,6 +253,8 @@ try {
     const remote = window.__orbitalFoundry?.getSnapshot().team?.players.find((player) => !player.isLocal);
     return Boolean(remote && remote.x > initialX);
   }, before.team.players.find((player) => !player.isLocal).x);
+  const movementCommunicationRequests = communicationRequests.slice(communicationRequestCountBeforeMovement);
+  assertOnlyBoundedChatRefreshes(movementCommunicationRequests, "gameplay movement");
   await hostPage.evaluate(() => window.__orbitalFoundry.forceSummary(true));
   await hostPage.waitForSelector("#run-chat-review-button:not([hidden])");
 
@@ -278,6 +306,17 @@ try {
   }
   if (await hostPage.locator("#alcheme-chat-form button[type=submit]").isDisabled()) {
     throw new Error("a recoverable chat failure leaves Send disabled");
+  }
+  const bootstrapRequestCountBeforeRetry = communicationRequests.filter(isCommunicationBootstrapRequest).length;
+  await hostPage.click("#alcheme-chat-retry-button");
+  await hostPage.waitForFunction(() => (
+    window.__orbitalFoundry?.getSnapshot().chat?.status === "connected" &&
+    document.querySelector("#alcheme-chat-retry-button")?.hidden === true &&
+    document.querySelector("#alcheme-chat-input")?.value === "Keep this exact message for retry."
+  ));
+  const bootstrapRequestCountAfterRetry = communicationRequests.filter(isCommunicationBootstrapRequest).length;
+  if (bootstrapRequestCountAfterRetry !== bootstrapRequestCountBeforeRetry) {
+    throw new Error("Retry text recreated the Communication room/session instead of reusing the active connection");
   }
 
   const capturedGuestSocketCount = await guestPage.evaluate(() => window.__lastIgnitionTestRealtimeSockets?.length ?? 0);
@@ -367,8 +406,23 @@ try {
   if (errors.length) {
     throw new Error(`browser errors: ${errors.join(" | ")}`);
   }
+  const [hostGameText, guestGameText] = await Promise.all([
+    hostPage.evaluate(() => window.render_game_to_text?.() ?? ""),
+    guestPage.evaluate(() => window.render_game_to_text?.() ?? "")
+  ]);
+  if (!hostGameText.includes("websocket") || !guestGameText.includes("websocket")) {
+    throw new Error(`render_game_to_text lost realtime transport state: ${hostGameText} | ${guestGameText}`);
+  }
 
-  await writeFile(`${artifactDir}/state.json`, JSON.stringify({ roomId, hostSnapshot, guestSnapshot, mockState }, null, 2));
+  await writeFile(`${artifactDir}/state.json`, JSON.stringify({
+    roomId,
+    hostSnapshot,
+    guestSnapshot,
+    hostGameText,
+    guestGameText,
+    communicationRequests,
+    mockState
+  }, null, 2));
   await hostPage.screenshot({ path: `${artifactDir}/host-game.png`, fullPage: true });
   await guestPage.screenshot({ path: `${artifactDir}/guest-game.png`, fullPage: true });
 
@@ -419,6 +473,21 @@ try {
   await hostContext.close();
   await guestContext.close();
   await browser.close();
+}
+
+function isCommunicationBootstrapRequest(request) {
+  return request.pathname.endsWith("/communication/rooms/resolve") ||
+    request.pathname.endsWith("/communication/sessions");
+}
+
+function assertOnlyBoundedChatRefreshes(requests, phase) {
+  const unexpected = requests.filter((request) => (
+    request.method !== "GET" ||
+    !/\/communication\/rooms\/[^/]+\/messages$/.test(request.pathname)
+  ));
+  if (unexpected.length > 0 || requests.length > 2) {
+    throw new Error(`${phase} emitted unexpected or excessive Communication requests: ${JSON.stringify(requests)}`);
+  }
 }
 
 async function assertNoConsentNominationRejected(activeBrowser) {

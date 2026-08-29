@@ -160,7 +160,6 @@ const LANDING_COPY = {
       syncedBroadcast: "Synced co-op: local broadcast",
       syncedWebSocket: "Synced co-op: Game server",
       syncedLiveKit: "Synced co-op: LiveKit data",
-      syncedRelay: "Synced co-op: Relay",
       shellOnly: "Co-op shell only",
       liveKitUnavailable: "LiveKit data unavailable",
       voiceOff: "voice off",
@@ -326,7 +325,6 @@ const LANDING_COPY = {
       syncedBroadcast: "同步协作：本地双开",
       syncedWebSocket: "同步协作：游戏服务器",
       syncedLiveKit: "同步协作：LiveKit 数据通道",
-      syncedRelay: "同步协作：中继",
       shellOnly: "仅房间壳",
       liveKitUnavailable: "LiveKit 数据通道不可用",
       voiceOff: "语音关闭",
@@ -442,7 +440,7 @@ type CoopSummary = {
 } | null;
 
 type SyncSummary = {
-  mode: "solo" | "shell" | "websocket" | "broadcast" | "livekit" | "relay";
+  mode: "solo" | "shell" | "websocket" | "broadcast" | "livekit";
   status: "idle" | "connected" | "unavailable";
   dataChannelStatus: "not-requested" | "available" | "unavailable";
 } | null;
@@ -900,7 +898,7 @@ function setPlayerFriendlyCoopTransportDefault(canWrite: boolean) {
   try {
     const current = window.localStorage.getItem("last-ignition.coopTransport");
     if (!current || current === "relay") {
-      window.localStorage.setItem("last-ignition.coopTransport", "broadcast");
+      window.localStorage.setItem("last-ignition.coopTransport", "websocket");
     }
   } catch {
     // Browser privacy modes can disable localStorage; explicit URL params still work.
@@ -1533,10 +1531,6 @@ function setupRoomLobbyPanel() {
 
     if (sync?.mode === "livekit" && sync.status === "connected" && sync.dataChannelStatus === "available") {
       return copy.room.syncedLiveKit;
-    }
-
-    if (sync?.mode === "relay" && sync.status === "connected") {
-      return copy.room.syncedRelay;
     }
 
     if (sync?.mode === "livekit") {

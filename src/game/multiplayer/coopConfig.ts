@@ -10,7 +10,17 @@ export const COOP_TOPICS = {
   receipt: "last-ignition:receipt:v1"
 } as const;
 
-export type CoopRunMode = "solo" | "broadcast" | "livekit" | "relay";
+export type CoopRunMode = "solo" | "websocket" | "broadcast" | "livekit";
+
+export type CoopTransportMode = CoopRunMode | "shell";
+
+export function normalizeCoopTransportMode(value: string | null | undefined): CoopTransportMode {
+  if (value === "relay") return "websocket";
+  if (value === "solo" || value === "websocket" || value === "broadcast" || value === "livekit" || value === "shell") {
+    return value;
+  }
+  return "websocket";
+}
 
 export function isCoopPlayerLimitAllowed(count: number) {
   return Number.isInteger(count) && count >= 1 && count <= COOP_PLAYER_LIMIT;

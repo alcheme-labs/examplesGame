@@ -6,7 +6,8 @@ import {
   COOP_SNAPSHOT_HZ,
   COOP_TOPICS,
   type CoopRunMode,
-  isCoopPlayerLimitAllowed
+  isCoopPlayerLimitAllowed,
+  normalizeCoopTransportMode
 } from "./coopConfig";
 
 describe("co-op config", () => {
@@ -21,9 +22,16 @@ describe("co-op config", () => {
   });
 
   it("names the real runtime transport modes used by the three-player stack", () => {
-    const modes = ["solo", "broadcast", "livekit", "relay"] satisfies CoopRunMode[];
+    const modes = ["solo", "websocket", "broadcast", "livekit"] satisfies CoopRunMode[];
 
-    expect(modes).toEqual(["solo", "broadcast", "livekit", "relay"]);
+    expect(modes).toEqual(["solo", "websocket", "broadcast", "livekit"]);
+  });
+
+  it("migrates the legacy persistent relay mode to the realtime websocket", () => {
+    expect(normalizeCoopTransportMode("relay")).toBe("websocket");
+    expect(normalizeCoopTransportMode("websocket")).toBe("websocket");
+    expect(normalizeCoopTransportMode("livekit")).toBe("livekit");
+    expect(normalizeCoopTransportMode("unknown")).toBe("websocket");
   });
 
   it("uses separate topics for inputs, snapshots, events, and receipts", () => {
