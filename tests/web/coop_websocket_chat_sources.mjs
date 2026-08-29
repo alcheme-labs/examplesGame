@@ -226,6 +226,29 @@ try {
     document.querySelector("#alcheme-chat-input")?.value === "Keep this exact message for retry." &&
     !document.querySelector("#alcheme-chat-retry-button")?.hidden
   ));
+  await hostPage.click("#alcheme-chat-cancel-button");
+  await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "compact");
+  await hostPage.click("#alcheme-chat-open-button");
+  await hostPage.waitForFunction(() => document.querySelector("#alcheme-chat-form")?.dataset.chatMode === "composer");
+  const failedChatComposer = await hostPage.evaluate(() => {
+    const input = document.querySelector("#alcheme-chat-input");
+    return {
+      disabled: input?.disabled,
+      focused: document.activeElement?.id === "alcheme-chat-input",
+      value: input?.value,
+      inputMode: input?.inputMode,
+      enterKeyHint: input?.enterKeyHint
+    };
+  });
+  if (
+    failedChatComposer.disabled ||
+    !failedChatComposer.focused ||
+    failedChatComposer.value !== "Keep this exact message for retry." ||
+    failedChatComposer.inputMode !== "text" ||
+    failedChatComposer.enterKeyHint !== "send"
+  ) {
+    throw new Error(`failed chat cannot reopen as a focusable mobile composer: ${JSON.stringify(failedChatComposer)}`);
+  }
   await hostPage.click("#alcheme-chat-retry-button");
   await hostPage.waitForFunction(() => window.__orbitalFoundry?.getSnapshot().chat?.status === "connected");
   await hostPage.click("#alcheme-chat-form button[type=submit]");

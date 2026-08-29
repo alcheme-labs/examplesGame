@@ -733,6 +733,9 @@ root.innerHTML = `
             type="text"
             maxlength="240"
             autocomplete="off"
+            autocapitalize="sentences"
+            inputmode="text"
+            enterkeyhint="send"
             placeholder="${copy.chat.placeholder}"
           />
           <button type="submit">${copy.chat.send}</button>
@@ -2245,18 +2248,20 @@ function setupAlchemeChatPanel() {
   let chatNotice: string | null = null;
   let chatMode: "compact" | "composer" | "review" = "compact";
   let runSummaryAvailable = false;
+  let chatSendPending = false;
   let sourceSubmitPending = false;
 
   chatForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = chatInput.value.trim();
     const chat = window.__orbitalFoundry?.getSnapshot().chat ?? null;
-    if (!text || !window.__orbitalFoundry || !chat || chat.status === "disabled" || chat.status === "connecting") {
+    if (!text || !window.__orbitalFoundry || !chat || chat.status !== "connected" || chatSendPending) {
       return;
     }
 
     chatNotice = null;
-    chatStatus.value = copy.chat.sending;
+    chatSendPending = true;
+    renderChatPanel();
     void window.__orbitalFoundry.sendAlchemeChatMessage(text).then(() => {
       const updated = window.__orbitalFoundry?.getSnapshot().chat;
       if (updated?.status === "failed") {
@@ -2264,10 +2269,11 @@ function setupAlchemeChatPanel() {
       }
       chatInput.value = "";
       chatMode = document.body.dataset.shellMode === "game" ? "compact" : chatMode;
-      renderChatPanel();
     }).catch((error) => {
       chatNotice = error instanceof Error ? error.message : "send failed";
       chatMode = "composer";
+    }).finally(() => {
+      chatSendPending = false;
       renderChatPanel();
     });
   });
@@ -2278,7 +2284,11 @@ function setupAlchemeChatPanel() {
     window.__orbitalFoundry?.setVirtualDashPressed(false);
     window.__orbitalFoundry?.setVirtualConfirmPressed(false);
     renderChatPanel();
-    chatInput.focus();
+    if (!chatInput.disabled) {
+      chatInput.focus({ preventScroll: true });
+      const end = chatInput.value.length;
+      chatInput.setSelectionRange(end, end);
+    }
   });
   chatCancelButton.addEventListener("click", closeChatOverlay);
   chatCloseButton.addEventListener("click", closeChatOverlay);
@@ -2435,8 +2445,10 @@ function setupAlchemeChatPanel() {
     } else {
       delete document.body.dataset.chatOverlay;
     }
-    chatInput.disabled = isDisabled || chat.status === "connecting" || chat.status === "failed";
-    chatSubmitButton.disabled = isDisabled || chat.status === "connecting" || chat.status === "failed";
+    const canDraft = !isDisabled;
+    chatInput.disabled = !canDraft || chatSendPending;
+    chatSubmitButton.disabled = !chat || chat.status !== "connected" || chatSendPending;
+    chatOpenButton.disabled = !canDraft;
     chatOpenButton.hidden = displayMode !== "compact";
     chatCloseButton.hidden = displayMode === "compact" || displayMode === "lobby";
     chatRetryButton.hidden = !chat?.error && chat?.status !== "failed";
@@ -2462,7 +2474,7 @@ function setupAlchemeChatPanel() {
       return;
     }
 
-    chatStatus.value = chatNotice ?? (chat.error
+    chatStatus.value = chatSendPending ? copy.chat.sending : chatNotice ?? (chat.error
       ? `${copy.chat.failed}: ${chat.error}`
       : `${localizeStatus(chat.status)} • ${chat.messageCount} ${copy.chat.messages}`);
     const visibleMessages = displayMode === "review"
